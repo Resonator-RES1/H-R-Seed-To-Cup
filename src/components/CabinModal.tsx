@@ -122,7 +122,7 @@ export function CabinModal() {
         }
       }}
     >
-      <div className="parchment-card w-full max-w-md rounded-2xl p-5 text-[#2B1B17] sm:p-6">
+      <div className="journal-sheet w-full max-w-md rounded-2xl p-5 text-[#2B1B17] sm:p-6">
         {/* Header */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -131,7 +131,7 @@ export function CabinModal() {
               <h2 id="cabin-modal-title" className="font-display text-2xl font-extrabold">
                 FARM CABIN
               </h2>
-              <p className="text-xs font-bold text-[#5B4136]">
+              <p className="font-mono-num text-xs font-bold text-[#5C4234]">
                 {formatSeasonName(season)} · Day {seasonDay} · Energy {Math.round(energy)}/
                 {maxEnergy}
               </p>
@@ -141,7 +141,7 @@ export function CabinModal() {
             type="button"
             aria-label="Close Cabin Menu"
             onClick={() => setSleepModalOpen(false)}
-            className="parchment-btn flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-base font-extrabold"
+            className="journal-btn flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-base font-extrabold"
           >
             ✕
           </button>
@@ -261,7 +261,7 @@ export function CabinModal() {
             type="button"
             data-testid="sleep-confirm-btn"
             onClick={() => sleepNextDay()}
-            className="parchment-btn mt-3 flex w-full cursor-pointer flex-col items-center justify-center rounded-xl px-4 py-2.5 text-center"
+            className="journal-btn mt-3 flex w-full cursor-pointer flex-col items-center justify-center rounded-xl px-4 py-2.5 text-center"
           >
             <span className="font-display text-base font-extrabold">
               zz Sleep &amp; Advance Day

@@ -6,7 +6,17 @@ import {
   VarietalId,
 } from '../engine/worldConfig';
 
+export type ToolItemId =
+  | 'tool_pickaxe'
+  | 'tool_hoe'
+  | 'tool_watering_can'
+  | 'tool_basket'
+  | 'tool_shears';
+
+export type CoreToolKind = 'pickaxe' | 'hoe' | 'watering_can' | 'harvest_basket' | 'shears';
+
 export type ItemId =
+  | ToolItemId
   | 'arabica_cherries'
   | 'bourbon_cherries'
   | 'geisha_cherries'
@@ -32,7 +42,7 @@ export type ItemId =
   | 'extra_drying_rack'
   | 'stone_path';
 
-export type ItemCategory = 'coffee' | 'material' | 'seed' | 'placeable';
+export type ItemCategory = 'tool' | 'coffee' | 'material' | 'seed' | 'placeable';
 export type ItemUnit = 'kg' | 'count';
 export type PlacedObjectKind = 'storage_chest' | 'extra_drying_rack' | 'stone_path';
 
@@ -56,6 +66,8 @@ export interface ItemDefinition {
   description: string;
   usageHint: string;
   sellValue: number;
+  energyCost?: number;
+  toolKind?: CoreToolKind;
   roastProfile?: RoastProfile;
   varietal?: VarietalId;
   placeable?: PlaceableSpec;
@@ -84,7 +96,90 @@ export interface CraftingRecipe {
   ingredients: Array<{ itemId: ItemId; qty: number }>;
 }
 
+export const CORE_TOOL_ITEM_IDS: readonly ToolItemId[] = [
+  'tool_pickaxe',
+  'tool_hoe',
+  'tool_watering_can',
+  'tool_basket',
+  'tool_shears',
+] as const;
+
 export const ITEM_REGISTRY: Record<ItemId, ItemDefinition> = {
+  tool_pickaxe: {
+    id: 'tool_pickaxe',
+    itemNo: '00a',
+    name: 'Field Pickaxe',
+    shortName: 'Pickaxe',
+    subtitle: 'Farm Tool · -4 Energy',
+    category: 'tool',
+    unit: 'count',
+    maxStack: 1,
+    description: 'Forged iron highland pickaxe balanced for breaking mossy granite boulders.',
+    usageHint: 'Strike boulders to clear planting plots and gather +2 Field Stone.',
+    sellValue: 0,
+    energyCost: 4,
+    toolKind: 'pickaxe',
+  },
+  tool_hoe: {
+    id: 'tool_hoe',
+    itemNo: '00b',
+    name: 'Garden Hoe',
+    shortName: 'Hoe',
+    subtitle: 'Farm Tool · -3 Energy',
+    category: 'tool',
+    unit: 'count',
+    maxStack: 1,
+    description: 'Broad-blade cedar-handled hoe for turning open hillside turf into coffee beds.',
+    usageHint: 'Till clear meadow soil before planting Arabica, Bourbon, or Geisha seeds.',
+    sellValue: 0,
+    energyCost: 3,
+    toolKind: 'hoe',
+  },
+  tool_watering_can: {
+    id: 'tool_watering_can',
+    itemNo: '00c',
+    name: 'Watering Can',
+    shortName: 'Water Can',
+    subtitle: 'Farm Tool · -2 Energy',
+    category: 'tool',
+    unit: 'count',
+    maxStack: 1,
+    description: 'Spouted homestead watering can; refills freely along the western stream.',
+    usageHint: 'Water tilled beds daily so saplings grow. Upgrade to Copper for 1×3 rows.',
+    sellValue: 0,
+    energyCost: 2,
+    toolKind: 'watering_can',
+  },
+  tool_basket: {
+    id: 'tool_basket',
+    itemNo: '00d',
+    name: 'Harvest Basket',
+    shortName: 'Basket',
+    subtitle: 'Farm Tool · 0 Energy',
+    category: 'tool',
+    unit: 'count',
+    maxStack: 1,
+    description: 'Hand-woven willow picking basket lined to bruise-free cradle ripe coffee cherries.',
+    usageHint: 'Pick ripe Stage 3 coffee bushes (+2 kg cherries); bushes regrow perennially.',
+    sellValue: 0,
+    energyCost: 0,
+    toolKind: 'harvest_basket',
+  },
+  tool_shears: {
+    id: 'tool_shears',
+    itemNo: '00e',
+    name: 'Pruning Shears',
+    shortName: 'Shears',
+    subtitle: 'Farm Tool · -3 Energy',
+    category: 'tool',
+    unit: 'count',
+    maxStack: 1,
+    description: 'Sharp orchard clippers built for trimming wild weeds and chopping fallen logs.',
+    usageHint: 'Clear weeds (+2 Fiber) and fallen timber (+4 Wood) to open planting space.',
+    sellValue: 0,
+    energyCost: 3,
+    toolKind: 'shears',
+  },
   arabica_cherries: {
     id: 'arabica_cherries',
     itemNo: '01',
@@ -493,8 +588,26 @@ export function isItemId(val: unknown): val is ItemId {
   return typeof val === 'string' && Object.prototype.hasOwnProperty.call(ITEM_REGISTRY, val);
 }
 
-export function isPlaceableItem(itemId: ItemId): boolean {
-  return Boolean(ITEM_REGISTRY[itemId]?.placeable);
+export function isToolItem(itemId: ItemId | null | undefined): itemId is ToolItemId {
+  return Boolean(itemId && ITEM_REGISTRY[itemId]?.category === 'tool');
+}
+
+export function getToolKindForItem(itemId: ItemId | null | undefined): CoreToolKind | null {
+  if (!itemId) return null;
+  return ITEM_REGISTRY[itemId]?.toolKind ?? null;
+}
+
+export function isSeedItem(itemId: ItemId | null | undefined): boolean {
+  return Boolean(itemId && ITEM_REGISTRY[itemId]?.category === 'seed');
+}
+
+export function getVarietalForSeedItem(itemId: ItemId | null | undefined): VarietalId | null {
+  if (!itemId || !isSeedItem(itemId)) return null;
+  return ITEM_REGISTRY[itemId]?.varietal ?? null;
+}
+
+export function isPlaceableItem(itemId: ItemId | null | undefined): boolean {
+  return Boolean(itemId && ITEM_REGISTRY[itemId]?.placeable);
 }
 
 export function getCherryItemId(varietal: VarietalId): ItemId {
@@ -705,23 +818,40 @@ export function removeItemFromSlots(
 }
 
 const CATEGORY_SORT_ORDER: Record<ItemCategory, number> = {
-  coffee: 0,
-  material: 1,
-  seed: 2,
-  placeable: 3,
+  tool: 0,
+  seed: 1,
+  coffee: 2,
+  material: 3,
+  placeable: 4,
 };
+
+export interface SortSlotsOptions {
+  /** Number of leading slots to leave untouched (e.g. 10 to protect Row 1 Hotbar). */
+  protectedPrefixCount?: number;
+}
 
 /**
  * Groups items by category, registry order, and quality/curing tags; merges matching stacks.
+ * Optionally protects leading hotbar slots (`protectedPrefixCount`) so curated tool loadouts never scramble.
  */
-export function sortItemSlots(slots: readonly InventorySlot[]): InventorySlot[] {
+export function sortItemSlots(
+  slots: readonly InventorySlot[],
+  options?: SortSlotsOptions
+): InventorySlot[] {
+  const prefixCount = Math.max(
+    0,
+    Math.min(slots.length, Math.floor(options?.protectedPrefixCount ?? 0))
+  );
+  const protectedPrefix = slots.slice(0, prefixCount).map((s) => (s ? { ...s } : null));
+  const sortableSlice = slots.slice(prefixCount);
+
   interface GroupEntry {
     itemId: ItemId;
     meta: ItemStackMeta;
     qty: number;
   }
   const groups = new Map<string, GroupEntry>();
-  for (const slot of slots) {
+  for (const slot of sortableSlice) {
     if (slot && slot.qty > 0) {
       const q = normQuality(slot.quality);
       const ed = Boolean(slot.evenlyDried);
@@ -749,7 +879,6 @@ export function sortItemSlots(slots: readonly InventorySlot[]): InventorySlot[] 
     if (catDiff !== 0) return catDiff;
     const noDiff = da.itemNo.localeCompare(db.itemNo);
     if (noDiff !== 0) return noDiff;
-    // Specialty / evenly-dried stacks sort right after standard stacks cleanly
     const qa = a.meta.quality === 'specialty' ? 1 : 0;
     const qb = b.meta.quality === 'specialty' ? 1 : 0;
     if (qa !== qb) return qb - qa;
@@ -758,15 +887,140 @@ export function sortItemSlots(slots: readonly InventorySlot[]): InventorySlot[] 
     return eb - ea;
   });
 
-  const next = createEmptySlots(slots.length);
+  const sortedTail = createEmptySlots(sortableSlice.length);
   let cursor = 0;
   for (const entry of sortedEntries) {
     let qty = entry.qty;
     const maxStack = ITEM_REGISTRY[entry.itemId].maxStack;
-    while (qty > 0 && cursor < next.length) {
+    while (qty > 0 && cursor < sortedTail.length) {
       const chunk = Math.min(qty, maxStack);
-      next[cursor++] = buildStack(entry.itemId, chunk, entry.meta);
+      sortedTail[cursor++] = buildStack(entry.itemId, chunk, entry.meta);
       qty -= chunk;
+    }
+  }
+  return [...protectedPrefix, ...sortedTail];
+}
+
+/**
+ * Swaps two inventory slots, or merges matching stacks up to maxStack when identical.
+ */
+export function swapOrMergeSlots(
+  slots: readonly InventorySlot[],
+  fromIndex: number,
+  toIndex: number
+): InventorySlot[] {
+  if (
+    fromIndex === toIndex ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= slots.length ||
+    toIndex >= slots.length
+  ) {
+    return slots.map((s) => (s ? { ...s } : null));
+  }
+  const next = slots.map((s) => (s ? { ...s } : null));
+  const a = next[fromIndex];
+  const b = next[toIndex];
+
+  if (a && b && a.itemId === b.itemId && sameStackMeta(a, b)) {
+    const maxStack = ITEM_REGISTRY[a.itemId].maxStack;
+    if (b.qty < maxStack) {
+      const move = Math.min(a.qty, maxStack - b.qty);
+      b.qty += move;
+      a.qty -= move;
+      if (a.qty <= 0) next[fromIndex] = null;
+      return next;
+    }
+  }
+
+  next[fromIndex] = b;
+  next[toIndex] = a;
+  return next;
+}
+
+/**
+ * Splits a multi-unit stack into two halves, placing the split half into the first open slot
+ * (or into an explicit target slot index if empty). Returns ok=false if stack cannot split.
+ */
+export function splitSlotStack(
+  slots: readonly InventorySlot[],
+  sourceIndex: number,
+  targetIndex?: number
+): { slots: InventorySlot[]; ok: boolean; splitSlotIndex: number } {
+  if (sourceIndex < 0 || sourceIndex >= slots.length) {
+    return { slots: slots.map((s) => (s ? { ...s } : null)), ok: false, splitSlotIndex: -1 };
+  }
+  const source = slots[sourceIndex];
+  if (!source || source.qty < 2 || isToolItem(source.itemId)) {
+    return { slots: slots.map((s) => (s ? { ...s } : null)), ok: false, splitSlotIndex: -1 };
+  }
+
+  const destIdx =
+    targetIndex !== undefined &&
+    targetIndex >= 0 &&
+    targetIndex < slots.length &&
+    slots[targetIndex] === null
+      ? targetIndex
+      : slots.findIndex((s) => s === null);
+
+  if (destIdx < 0) {
+    return { slots: slots.map((s) => (s ? { ...s } : null)), ok: false, splitSlotIndex: -1 };
+  }
+
+  const takeQty = Math.floor(source.qty / 2);
+  const remainQty = source.qty - takeQty;
+  const next = slots.map((s) => (s ? { ...s } : null));
+  const meta: ItemStackMeta = { quality: source.quality, evenlyDried: source.evenlyDried };
+  next[sourceIndex] = buildStack(source.itemId, remainQty, meta);
+  next[destIdx] = buildStack(source.itemId, takeQty, meta);
+  return { slots: next, ok: true, splitSlotIndex: destIdx };
+}
+
+/**
+ * Guarantees all 5 core farm tools exist once in a player's unified backpack.
+ * Used for save migration (v1 -> v2) and sanity repair on load.
+ */
+export function ensureCoreToolsInSlots(
+  slots: readonly InventorySlot[],
+  minCapacity: number
+): InventorySlot[] {
+  const missingTools = CORE_TOOL_ITEM_IDS.filter(
+    (toolId) => !slots.some((s) => s?.itemId === toolId)
+  );
+  if (missingTools.length === 0) {
+    return resizeSlots(
+      slots.map((s) => (s ? { ...s } : null)),
+      Math.max(minCapacity, slots.length)
+    );
+  }
+
+  // Place missing tools at the front of Row 1 and preserve all existing non-tool stacks behind them
+  const existingStacks = slots.filter((s): s is ItemStack => s !== null && s.qty > 0).map((s) => ({ ...s }));
+  const targetLen = Math.max(minCapacity, existingStacks.length + missingTools.length);
+  const roundedLen = targetLen <= 10 ? 10 : Math.ceil(targetLen / 10) * 10;
+  const next = createEmptySlots(roundedLen);
+  let idx = 0;
+
+  // Put all 5 tools in clean starter order first if none were present, else append missing ones cleanly
+  const hadAnyTool = missingTools.length < CORE_TOOL_ITEM_IDS.length;
+  if (!hadAnyTool) {
+    for (const toolId of CORE_TOOL_ITEM_IDS) {
+      next[idx++] = { itemId: toolId, qty: 1 };
+    }
+    for (const st of existingStacks) {
+      if (idx < next.length) next[idx++] = st;
+    }
+    return next;
+  }
+
+  // Preserve existing slots verbatim and drop missing tools into first open slots
+  for (let i = 0; i < slots.length && i < next.length; i++) {
+    next[i] = slots[i] ? { ...slots[i]! } : null;
+  }
+  for (const toolId of missingTools) {
+    const emptyIdx = next.findIndex((s) => s === null);
+    if (emptyIdx >= 0) {
+      next[emptyIdx] = { itemId: toolId, qty: 1 };
     }
   }
   return next;
@@ -775,15 +1029,24 @@ export function sortItemSlots(slots: readonly InventorySlot[]): InventorySlot[] 
 /**
  * Transfers an entire stack (or partial qty) from `fromSlots[fromIndex]` into `toSlots`,
  * preserving quality and evenlyDried metadata cleanly.
+ * By default (`allowTools = false`), core farm tools cannot be moved into external chests.
  */
 export function transferSlotItem(
   fromSlots: readonly InventorySlot[],
   toSlots: readonly InventorySlot[],
   fromIndex: number,
-  requestedQty?: number
+  requestedQty?: number,
+  options?: { allowTools?: boolean }
 ): { fromSlots: InventorySlot[]; toSlots: InventorySlot[]; moved: number } {
   const source = fromSlots[fromIndex];
   if (!source || source.qty <= 0) {
+    return {
+      fromSlots: fromSlots.map((s) => (s ? { ...s } : null)),
+      toSlots: toSlots.map((s) => (s ? { ...s } : null)),
+      moved: 0,
+    };
+  }
+  if (!options?.allowTools && isToolItem(source.itemId)) {
     return {
       fromSlots: fromSlots.map((s) => (s ? { ...s } : null)),
       toSlots: toSlots.map((s) => (s ? { ...s } : null)),

@@ -26,7 +26,10 @@ src/
     roastLogic.ts         # Pure roasting zone & sweet-spot math
     simulation.ts         # Headless simulation (collision, pathfinding, economy, day/season cycle)
     simulation.test.ts    # Pure Node/tsx unit tests for simulation, saves, PRNG, and input
-    spriteRegistry.ts     # Boot-time 2x HiDPI vector-to-texture compiler & cleanup helper
+    proceduralCraft.ts    # Boot-time washes, top-left lighting, hatching & variable-width ink helper
+    craftedSprites.ts     # 16x16 sub-tile du()-aligned multi-variant farm prop & structure bakers
+    spriteRegistry.ts     # Boot-time 2x HiDPI vector-to-texture compiler, variants & cleanup helper
+    farmerRig.ts          # Multi-part directional farmer character rig & stride animation
     terrainRenderer.ts    # Static terrain/path/river baking (cacheAsTexture)
     atmospherePass.ts     # Dusk, seasonal wash/leaves, weather FX, hearth glows, global grain pass
     audioSynth.ts         # Audio tone/filter helpers
@@ -84,11 +87,20 @@ src/
   5. `fxLayer` & `atmosphere.screenLayer` — additive hearth glows, placement ghost, dusk tint, seasonal wash/leaves, weather overlay, global paper-grain pass (`eventMode = 'none'`).
 
 ### 7. Procedural Art Standards
-- Avoid sterile checkerboard ground tiles: break up base fills with organic low-contrast color patches and deterministic quadratic/bezier edge jitter on paths and riverbanks.
-- Enforce a **two-tier stroke hierarchy**: dark outer ink strokes strictly on silhouettes; interior detail lines at half width tinted as a darker shade of their own fill.
-- Use deterministic `(tx, ty)` hashing (`tileHash`, `getTileVariation` in `coords.ts`) for subtle per-tile flips and minor scale/value shifts.
-- Anchor entities and props with tight elliptical contact shadows beneath their feet/base.
-- Apply a subtle low-opacity global paper-grain pass (`paper_grain` `TilingSprite`, `alpha = 0.055`, `eventMode = 'none'`).
+- **16×16 Sub-Tile Logical Design Grid (`src/engine/worldConfig.ts`)**:
+  - Standardize procedural vector proportions on a `16×16` sub-tile design grid mapped onto `TILE_SIZE = 64`: `DESIGN_GRID_SUBDIVISIONS = 16`, `DESIGN_UNIT = TILE_SIZE / 16` (`4` world units per cell), and `du(cells)` returning `cells * DESIGN_UNIT`.
+  - Keep baking resolution and curve smoothness strictly decoupled from the design grid: bake into **2× HiDPI** textures (`128×128` actual pixels per `64×64` tile, displayed at `WORLD_SPRITE_SCALE = 0.5`) inside `src/engine/spriteRegistry.ts`, keeping curves, rounded corners, and seeded quadratic/bezier jitter smooth between grid points rather than pixel-snapped or stair-stepped.
+  - Anchor key prop, furniture, crop, wall, and character edges, joints, rims, and foot offsets on `du(...)` design units, and merge or drop standalone details smaller than `MIN_FEATURE_SIZE = du(1)` (`4` world units).
+- **Two-Tier Stroke Hierarchy & Organic Variable-Width Ink Silhouettes**:
+  - Tie stroke weights directly to `DESIGN_UNIT`: **`STROKE_OUTER = du(0.5)`** (`2` world units, baking to `4` px at 2× HiDPI) for dark espresso outer silhouettes (`#2B1B17`), and **`STROKE_INNER = du(0.25)`** (`1` world unit, baking to `2` px at 2× HiDPI) for interior detail lines tinted as a darker shade of their own fill.
+  - Replace uniform machine-like outer strokes with smooth, **variable-width closed ink contours** (generated via `src/engine/proceduralCraft.ts`) that gently swell and taper around silhouettes—tighter variance on characters/furniture/machines, looser organic variance on rocks, logs, soil, and foliage—paired with subtle seeded corner/edge imperfections anchored to `du(...)` footprints.
+- **Clipped Seeded Surface Washes & Consistent Top-Left Lighting**:
+  - Break up large solid fills (roofs, stone walls, crates, planters, soil, pathways) at bake time by clipping silhouettes over seamless procedural surface washes generated from `src/engine/prng.ts`—a subtle low-contrast wash for smoother painted wood/ceramic/fabric surfaces and a richer mottled mineral wash for stone/timber/soil—offset per seed so neighboring tiles never repeat blotches.
+  - Establish a **single global top-left light source** across props and structures: clip a thin warm highlight rim along top-left edges and a soft cool-tinted shadow band along bottom-right edges. On rougher textured materials (bark, stone, crates, roofs, soil), layer delicate, slightly imperfect parallel pen-hatch strokes strictly inside the masked shadow zone tinted darker than the local fill (never heavy black ink).
+- **Deterministic Multi-Variant Props, Shadows & Warm/Cool Atmosphere**:
+  - Avoid sterile checkerboard ground tiles and cloned repeated props: bake deterministic seed variants for repeated natural/structural props at boot time (destroying all temporary `Graphics`, masks, and containers immediately, and disposing shared wash textures on teardown) and pick variants via `tileHash(tx, ty)` (`src/engine/coords.ts`) so maps stay reproducible with zero save bloat.
+  - Anchor entities and props with tight elliptical contact shadows beneath their feet/base.
+  - In `src/engine/atmospherePass.ts`, lean ambient shadows/dusk/overcast washes slightly cool so warm additive hearth light pools (cabin windows, hearth, active roaster) glow naturally, and retain the subtle global paper-grain pass (`paper_grain` `TilingSprite`, `alpha = 0.055`, `eventMode = 'none'`).
 
 ### 8. Deterministic Seeded Randomness
 - **`Math.random()` is banned across `src/`.**
@@ -97,10 +109,10 @@ src/
 
 ### 9. Centralized Coordinates & Input Abstraction
 - All conversions between Tile Space, World Space (`TILE_SIZE = 64`), and Screen Space live exclusively in `src/engine/coords.ts` (`tileToWorld`, `tileCenterToWorld`, `worldToTile`, `worldToScreen`, `screenToWorld`, `computeSortZIndex`). Never duplicate rounding or zoom math elsewhere.
-- Map raw keyboard codes (`KeyboardEvent.code`) to semantic `InputAction` values (`MOVE_UP`, `MOVE_DOWN`, `MOVE_LEFT`, `MOVE_RIGHT`, `INTERACT`, `CONFIRM`, `CANCEL`, `TOGGLE_PAUSE`, `TOGGLE_BACKPACK`, `CYCLE_SEED`, `TOGGLE_MUTE`, `SELECT_TOOL_1..6`, `ZOOM_IN`, `ZOOM_OUT`) exclusively in `src/engine/input.ts`. Do not scatter raw key-code string checks inside gameplay modules or components.
+- Map raw keyboard codes (`KeyboardEvent.code`) to semantic `InputAction` values (`MOVE_UP`, `MOVE_DOWN`, `MOVE_LEFT`, `MOVE_RIGHT`, `INTERACT`, `CONFIRM`, `CANCEL`, `TOGGLE_PAUSE`, `TOGGLE_BACKPACK`, `CYCLE_HOTBAR_ROW`, `CYCLE_SEED`, `TOGGLE_MUTE`, `SELECT_HOTBAR_1..10`, `ZOOM_IN`, `ZOOM_OUT`) exclusively in `src/engine/input.ts`. Do not scatter raw key-code string checks inside gameplay modules or components.
 
 ### 10. Versioned Plain-JSON Saves
 - All persistent state in `src/state/saveManager.ts` must be flat, plain, JSON-serializable data with a top-level `schemaVersion: number` field (`SAVE_SCHEMA_VERSION`).
 - Never store PixiJS objects, class instances, functions, DOM nodes, or circular references in Zustand simulation slices or save payloads.
 - Validate and sanitize every field in `parseFarmSave` on load; reject corrupt or incompatible schemas cleanly instead of crashing.
-- When incrementing `SAVE_SCHEMA_VERSION` or migrating legacy fields (e.g., pre-`schemaVersion` saves using `version`), handle the migration explicitly inside `parseFarmSave`.
+- When incrementing `SAVE_SCHEMA_VERSION` or migrating legacy fields (e.g., pre-`schemaVersion` saves using `version`, or v1 → v2 unified 10-slot hotbar migration), handle the migration explicitly inside `parseFarmSave`.

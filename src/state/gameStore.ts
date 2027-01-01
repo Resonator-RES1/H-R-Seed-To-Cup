@@ -5,9 +5,14 @@ import {
   ItemStackMeta,
   addItemToSlots,
   getSlotItemCount,
+  getToolKindForItem,
+  getVarietalForSeedItem,
   isPlaceableItem,
+  isToolItem,
   removeItemFromSlots,
   sortItemSlots,
+  splitSlotStack,
+  swapOrMergeSlots,
   transferSlotItem,
 } from '../data/items';
 import {
@@ -31,8 +36,12 @@ import {
   completeRoastState,
   craftRecipeState,
   createInitialBackpackSlots,
-  executeToolAt,
+  cycleHotbarRowState,
+  executeEquippedSlotAt,
+  findNextSeedSlotIndex,
   fulfillOrderState,
+  getEquippedSlot,
+  getHotbarRowCount,
   loadDryingRackState,
   placeObjectAtState,
   rakeDryingRackState,
@@ -45,11 +54,11 @@ import {
   DEFAULT_ZOOM,
   GEISHA_SEED_PACK_COST,
   GEISHA_SEED_PACK_QTY,
+  HOTBAR_SLOTS,
   MAX_ENERGY,
   MAX_WATER,
   MAX_ZOOM,
   MIN_ZOOM,
-  REPUTATION_TIER_2_MIN,
   RoastProfile,
   RoastQuality,
   SEED_PACK_COST,
@@ -59,7 +68,6 @@ import {
   STARTING_COINS,
   START_TIME_MINUTES,
   SeasonType,
-  TOOLS,
   UpgradeKey,
   VARIETAL_CONFIG,
   VarietalId,
@@ -175,6 +183,9 @@ function createFreshSimState(): SimulationState {
     backpackCapacity: BACKPACK_BASE_CAPACITY,
     backpackSlots,
     inventory: syncDerivedInventory(backpackSlots, upgrades),
+    activeHotbarRow: 0,
+    activeHotbarCol: 2,
+    lockHotbarOnSort: true,
     activeToolIndex: 2,
     activeSeedVarietal: 'arabica',
     waterLevel: MAX_WATER,
@@ -217,11 +228,18 @@ export interface GameStore extends SimulationState {
   saveToastMessage: string | null;
   lastSavedMeta: SaveMeta | null;
 
-  // Slot-based Backpack API
+  // Slot-based Backpack & Unified 10-Slot Hotbar API
   addItem: (itemId: ItemId, qty: number, meta?: ItemStackMeta) => boolean;
   removeItem: (itemId: ItemId, qty: number, metaFilter?: ItemStackMeta) => boolean;
   getItemCount: (itemId: ItemId, metaFilter?: ItemStackMeta) => number;
   sortBackpack: () => void;
+  toggleLockHotbarOnSort: () => void;
+  swapBackpackSlots: (fromIdx: number, toIdx: number) => void;
+  splitBackpackSlot: (slotIdx: number, targetIdx?: number) => boolean;
+  selectHotbarCol: (colIndex: number) => void;
+  stepHotbarCol: (delta: 1 | -1) => void;
+  cycleHotbarRow: (delta?: 1 | -1) => void;
+  setActiveHotbarRow: (rowIndex: number) => void;
 
   // Crafting & Placeables
   craftRecipe: (recipeId: 'storage_chest' | 'extra_drying_rack' | 'stone_path') => boolean;
@@ -249,7 +267,12 @@ export interface GameStore extends SimulationState {
   sleepNextDay: () => void;
 
   // Core Farming & Economy
-  useToolAt: (tx: number, ty: number, facing?: FacingDir) => ToolActionResult;
+  useToolAt: (
+    tx: number,
+    ty: number,
+    facing?: FacingDir,
+    playerTile?: { tx: number; ty: number }
+  ) => ToolActionResult;
   selectTool: (index: number) => void;
   setSeedVarietal: (varietal: VarietalId) => void;
   cycleSeedVarietal: () => void;
@@ -299,6 +322,9 @@ function extractSim(s: GameStore): SimulationState {
     backpackCapacity: s.backpackCapacity,
     backpackSlots: s.backpackSlots,
     inventory: s.inventory,
+    activeHotbarRow: s.activeHotbarRow,
+    activeHotbarCol: s.activeHotbarCol,
+    lockHotbarOnSort: s.lockHotbarOnSort,
     activeToolIndex: s.activeToolIndex,
     activeSeedVarietal: s.activeSeedVarietal,
     waterLevel: s.waterLevel,
@@ -311,6 +337,27 @@ function extractSim(s: GameStore): SimulationState {
     orders: s.orders,
     tiles: s.tiles,
   };
+}
+
+function resolvePlacementForEquipped(sim: SimulationState): ItemId | null {
+  const slot = getEquippedSlot(sim);
+  if (slot && slot.qty > 0 && isPlaceableItem(slot.itemId)) {
+    return slot.itemId;
+  }
+  return null;
+}
+
+function resolveLegacyToolIndex(sim: SimulationState): number {
+  const slot = getEquippedSlot(sim);
+  if (!slot) return sim.activeToolIndex;
+  const kind = getToolKindForItem(slot.itemId);
+  if (kind === 'pickaxe') return 0;
+  if (kind === 'hoe') return 1;
+  if (kind === 'watering_can') return 2;
+  if (kind === 'harvest_basket') return 3;
+  if (kind === 'shears') return 5;
+  if (getVarietalForSeedItem(slot.itemId)) return 4;
+  return sim.activeToolIndex;
 }
 
 function resolveRackAnchorTile(s: GameStore, rackId: 'main' | string): { tx: number; ty: number } {
@@ -405,16 +452,144 @@ export const useGameStore = create<GameStore>((set, get) => {
 
     sortBackpack: () => {
       const s = get();
-      const sorted = sortItemSlots(s.backpackSlots);
+      const protectPrefix =
+        s.lockHotbarOnSort && s.backpackCapacity > HOTBAR_SLOTS ? HOTBAR_SLOTS : 0;
+      const sorted = sortItemSlots(s.backpackSlots, { protectedPrefixCount: protectPrefix });
       const nextSim: SimulationState = {
         ...extractSim(s),
         backpackSlots: sorted,
         inventory: syncDerivedInventory(sorted, s.inventory.upgrades),
       };
+      nextSim.activeToolIndex = resolveLegacyToolIndex(nextSim);
       autoPersist(nextSim);
       set({
         backpackSlots: sorted,
         inventory: nextSim.inventory,
+        activeToolIndex: nextSim.activeToolIndex,
+        placementItemId: resolvePlacementForEquipped(nextSim),
+      });
+    },
+
+    toggleLockHotbarOnSort: () => {
+      const s = get();
+      const nextLock = !s.lockHotbarOnSort;
+      const nextSim: SimulationState = { ...extractSim(s), lockHotbarOnSort: nextLock };
+      autoPersist(nextSim);
+      set({ lockHotbarOnSort: nextLock });
+    },
+
+    swapBackpackSlots: (fromIdx: number, toIdx: number) => {
+      const s = get();
+      const nextSlots = swapOrMergeSlots(s.backpackSlots, fromIdx, toIdx);
+      const nextSim: SimulationState = {
+        ...extractSim(s),
+        backpackSlots: nextSlots,
+        inventory: syncDerivedInventory(nextSlots, s.inventory.upgrades),
+      };
+      const equipped = getEquippedSlot(nextSim);
+      const seedVar = equipped ? getVarietalForSeedItem(equipped.itemId) : null;
+      if (seedVar) nextSim.activeSeedVarietal = seedVar;
+      nextSim.activeToolIndex = resolveLegacyToolIndex(nextSim);
+      autoPersist(nextSim);
+      set({
+        backpackSlots: nextSlots,
+        inventory: nextSim.inventory,
+        activeSeedVarietal: nextSim.activeSeedVarietal,
+        activeToolIndex: nextSim.activeToolIndex,
+        placementItemId: s.backpackModalOpen ? null : resolvePlacementForEquipped(nextSim),
+      });
+    },
+
+    splitBackpackSlot: (slotIdx: number, targetIdx?: number) => {
+      const s = get();
+      const res = splitSlotStack(s.backpackSlots, slotIdx, targetIdx);
+      if (!res.ok) {
+        audioEngine.playError();
+        set({ toastMessage: 'Need an open slot and 2+ items to split' });
+        return false;
+      }
+      const nextSim: SimulationState = {
+        ...extractSim(s),
+        backpackSlots: res.slots,
+        inventory: syncDerivedInventory(res.slots, s.inventory.upgrades),
+      };
+      autoPersist(nextSim);
+      set({
+        backpackSlots: res.slots,
+        inventory: nextSim.inventory,
+      });
+      return true;
+    },
+
+    selectHotbarCol: (colIndex: number) => {
+      if (colIndex < 0 || colIndex >= HOTBAR_SLOTS) return;
+      const s = get();
+      const nextSim: SimulationState = {
+        ...extractSim(s),
+        activeHotbarCol: colIndex,
+      };
+      const equipped = getEquippedSlot(nextSim);
+      const seedVar = equipped ? getVarietalForSeedItem(equipped.itemId) : null;
+      if (seedVar) nextSim.activeSeedVarietal = seedVar;
+      nextSim.activeToolIndex = resolveLegacyToolIndex(nextSim);
+      const nextPlacement = resolvePlacementForEquipped(nextSim);
+      set({
+        activeHotbarCol: colIndex,
+        activeSeedVarietal: nextSim.activeSeedVarietal,
+        activeToolIndex: nextSim.activeToolIndex,
+        placementItemId: nextPlacement,
+      });
+      autoPersist(nextSim);
+    },
+
+    stepHotbarCol: (delta: 1 | -1) => {
+      const s = get();
+      const nextCol = (s.activeHotbarCol + delta + HOTBAR_SLOTS) % HOTBAR_SLOTS;
+      get().selectHotbarCol(nextCol);
+    },
+
+    cycleHotbarRow: (delta: 1 | -1 = 1) => {
+      const s = get();
+      const rowCount = getHotbarRowCount(s.backpackCapacity);
+      if (rowCount <= 1) {
+        set({ toastMessage: 'Unlock Row II with Large Backpack in City Supply' });
+        return;
+      }
+      const res = cycleHotbarRowState(extractSim(s), delta);
+      if (!res.changed) return;
+      res.nextState.activeToolIndex = resolveLegacyToolIndex(res.nextState);
+      const nextPlacement = resolvePlacementForEquipped(res.nextState);
+      audioEngine.playStep();
+      autoPersist(res.nextState);
+      set({
+        activeHotbarRow: res.nextState.activeHotbarRow,
+        activeSeedVarietal: res.nextState.activeSeedVarietal,
+        activeToolIndex: res.nextState.activeToolIndex,
+        placementItemId: nextPlacement,
+      });
+    },
+
+    setActiveHotbarRow: (rowIndex: number) => {
+      const s = get();
+      const rowCount = getHotbarRowCount(s.backpackCapacity);
+      const clamped = Math.max(0, Math.min(rowCount - 1, Math.floor(rowIndex)));
+      if (clamped === s.activeHotbarRow) return;
+      const nextSim: SimulationState = {
+        ...extractSim(s),
+        activeHotbarRow: clamped,
+      };
+      const equipped = getEquippedSlot(nextSim);
+      const seedVar = equipped ? getVarietalForSeedItem(equipped.itemId) : null;
+      if (seedVar) nextSim.activeSeedVarietal = seedVar;
+      nextSim.activeToolIndex = resolveLegacyToolIndex(nextSim);
+      const nextPlacement = resolvePlacementForEquipped(nextSim);
+      audioEngine.playStep();
+      autoPersist(nextSim);
+      set({
+        activeHotbarRow: clamped,
+        activeSeedVarietal: nextSim.activeSeedVarietal,
+        activeToolIndex: nextSim.activeToolIndex,
+        placementItemId: nextPlacement,
       });
     },
 
@@ -509,6 +684,12 @@ export const useGameStore = create<GameStore>((set, get) => {
       const s = get();
       const chestSlots = s.chests[chestId];
       if (!chestSlots) return false;
+      const source = s.backpackSlots[backpackSlotIdx];
+      if (source && isToolItem(source.itemId)) {
+        audioEngine.playError();
+        set({ toastMessage: 'Core farm tools stay in your personal pack' });
+        return false;
+      }
       const res = transferSlotItem(s.backpackSlots, chestSlots, backpackSlotIdx, qty);
       if (res.moved <= 0) {
         audioEngine.playError();
@@ -676,9 +857,14 @@ export const useGameStore = create<GameStore>((set, get) => {
       return true;
     },
 
-    useToolAt: (tx: number, ty: number, facing: FacingDir = 'down') => {
+    useToolAt: (
+      tx: number,
+      ty: number,
+      facing: FacingDir = 'down',
+      playerTile?: { tx: number; ty: number }
+    ) => {
       const s = get();
-      const result = executeToolAt(extractSim(s), tx, ty, facing);
+      const result = executeEquippedSlotAt(extractSim(s), tx, ty, facing, playerTile);
       const event: ActionEvent = {
         id: actionSeq++,
         kind: result.kind,
@@ -719,6 +905,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         const meta = autoPersist(updated);
         set({
           ...updated,
+          placementItemId: resolvePlacementForEquipped(updated),
           lastSavedMeta: meta ?? s.lastSavedMeta,
           lastActionEvent: event,
         });
@@ -771,29 +958,68 @@ export const useGameStore = create<GameStore>((set, get) => {
     },
 
     selectTool: (index: number) => {
-      if (index < 0 || index >= TOOLS.length) return;
-      const s = get();
-      if (s.activeToolIndex === index && s.placementItemId === null) return;
-      set({ activeToolIndex: index, placementItemId: null });
-      autoPersist({ ...extractSim(s), activeToolIndex: index });
+      get().selectHotbarCol(index);
     },
 
     setSeedVarietal: (varietal: VarietalId) => {
       const s = get();
-      set({ activeSeedVarietal: varietal, activeToolIndex: 4, placementItemId: null });
-      autoPersist({ ...extractSim(s), activeSeedVarietal: varietal, activeToolIndex: 4 });
+      const targetItem: ItemId =
+        varietal === 'geisha'
+          ? 'geisha_seeds'
+          : varietal === 'bourbon'
+            ? 'bourbon_seeds'
+            : 'arabica_seeds';
+      const idx = s.backpackSlots.findIndex((sl) => sl && sl.itemId === targetItem && sl.qty > 0);
+      if (idx >= 0) {
+        const row = Math.floor(idx / HOTBAR_SLOTS);
+        const col = idx % HOTBAR_SLOTS;
+        const nextSim: SimulationState = {
+          ...extractSim(s),
+          activeHotbarRow: row,
+          activeHotbarCol: col,
+          activeSeedVarietal: varietal,
+          activeToolIndex: 4,
+        };
+        set({
+          activeHotbarRow: row,
+          activeHotbarCol: col,
+          activeSeedVarietal: varietal,
+          activeToolIndex: 4,
+          placementItemId: null,
+        });
+        autoPersist(nextSim);
+      } else {
+        set({ activeSeedVarietal: varietal });
+      }
     },
 
     cycleSeedVarietal: () => {
       const s = get();
-      const geishaAvailable = s.reputation >= REPUTATION_TIER_2_MIN || s.inventory.geishaSeeds > 0;
-      const order: VarietalId[] = geishaAvailable
-        ? ['arabica', 'bourbon', 'geisha']
-        : ['arabica', 'bourbon'];
-      const idx = order.indexOf(s.activeSeedVarietal);
-      const next = order[(idx + 1) % order.length];
-      set({ activeSeedVarietal: next, activeToolIndex: 4, placementItemId: null });
-      autoPersist({ ...extractSim(s), activeSeedVarietal: next, activeToolIndex: 4 });
+      const currentFlat = s.activeHotbarRow * HOTBAR_SLOTS + s.activeHotbarCol;
+      const nextIdx = findNextSeedSlotIndex(s.backpackSlots, currentFlat);
+      if (nextIdx === null) {
+        set({ toastMessage: 'No coffee seeds in your pack · Visit City Supply' });
+        return;
+      }
+      const nextSlot = s.backpackSlots[nextIdx]!;
+      const varietal = getVarietalForSeedItem(nextSlot.itemId) ?? 'arabica';
+      const row = Math.floor(nextIdx / HOTBAR_SLOTS);
+      const col = nextIdx % HOTBAR_SLOTS;
+      const nextSim: SimulationState = {
+        ...extractSim(s),
+        activeHotbarRow: row,
+        activeHotbarCol: col,
+        activeSeedVarietal: varietal,
+        activeToolIndex: 4,
+      };
+      set({
+        activeHotbarRow: row,
+        activeHotbarCol: col,
+        activeSeedVarietal: varietal,
+        activeToolIndex: 4,
+        placementItemId: null,
+      });
+      autoPersist(nextSim);
     },
 
     completeRoast: (
@@ -932,7 +1158,7 @@ export const useGameStore = create<GameStore>((set, get) => {
               ? 'Covered Drying Shed'
               : key === 'profilePresetsController'
                 ? 'Profile Presets Controller'
-                : 'Large Backpack (24 Slots)';
+                : 'Large Backpack (20 Slots · 2 Rows)';
       const meta = autoPersist(res.nextState);
       set({
         ...res.nextState,

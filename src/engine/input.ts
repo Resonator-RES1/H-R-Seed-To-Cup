@@ -14,14 +14,19 @@ export type InputAction =
   | 'CANCEL'
   | 'TOGGLE_PAUSE'
   | 'TOGGLE_BACKPACK'
+  | 'CYCLE_HOTBAR_ROW'
   | 'CYCLE_SEED'
   | 'TOGGLE_MUTE'
-  | 'SELECT_TOOL_1'
-  | 'SELECT_TOOL_2'
-  | 'SELECT_TOOL_3'
-  | 'SELECT_TOOL_4'
-  | 'SELECT_TOOL_5'
-  | 'SELECT_TOOL_6'
+  | 'SELECT_HOTBAR_1'
+  | 'SELECT_HOTBAR_2'
+  | 'SELECT_HOTBAR_3'
+  | 'SELECT_HOTBAR_4'
+  | 'SELECT_HOTBAR_5'
+  | 'SELECT_HOTBAR_6'
+  | 'SELECT_HOTBAR_7'
+  | 'SELECT_HOTBAR_8'
+  | 'SELECT_HOTBAR_9'
+  | 'SELECT_HOTBAR_10'
   | 'ZOOM_IN'
   | 'ZOOM_OUT';
 
@@ -40,28 +45,37 @@ const KEY_CODE_TO_ACTION: Readonly<Record<string, InputAction>> = {
   Escape: 'CANCEL',
   KeyP: 'TOGGLE_PAUSE',
   KeyI: 'TOGGLE_BACKPACK',
-  Tab: 'TOGGLE_BACKPACK',
+  KeyB: 'TOGGLE_BACKPACK',
+  Tab: 'CYCLE_HOTBAR_ROW',
   KeyQ: 'CYCLE_SEED',
   KeyM: 'TOGGLE_MUTE',
-  Digit1: 'SELECT_TOOL_1',
-  Digit2: 'SELECT_TOOL_2',
-  Digit3: 'SELECT_TOOL_3',
-  Digit4: 'SELECT_TOOL_4',
-  Digit5: 'SELECT_TOOL_5',
-  Digit6: 'SELECT_TOOL_6',
+  Digit1: 'SELECT_HOTBAR_1',
+  Digit2: 'SELECT_HOTBAR_2',
+  Digit3: 'SELECT_HOTBAR_3',
+  Digit4: 'SELECT_HOTBAR_4',
+  Digit5: 'SELECT_HOTBAR_5',
+  Digit6: 'SELECT_HOTBAR_6',
+  Digit7: 'SELECT_HOTBAR_7',
+  Digit8: 'SELECT_HOTBAR_8',
+  Digit9: 'SELECT_HOTBAR_9',
+  Digit0: 'SELECT_HOTBAR_10',
   Equal: 'ZOOM_IN',
   NumpadAdd: 'ZOOM_IN',
   Minus: 'ZOOM_OUT',
   NumpadSubtract: 'ZOOM_OUT',
 };
 
-const TOOL_ACTION_INDEX: Readonly<Partial<Record<InputAction, number>>> = {
-  SELECT_TOOL_1: 0,
-  SELECT_TOOL_2: 1,
-  SELECT_TOOL_3: 2,
-  SELECT_TOOL_4: 3,
-  SELECT_TOOL_5: 4,
-  SELECT_TOOL_6: 5,
+const HOTBAR_ACTION_INDEX: Readonly<Partial<Record<InputAction, number>>> = {
+  SELECT_HOTBAR_1: 0,
+  SELECT_HOTBAR_2: 1,
+  SELECT_HOTBAR_3: 2,
+  SELECT_HOTBAR_4: 3,
+  SELECT_HOTBAR_5: 4,
+  SELECT_HOTBAR_6: 5,
+  SELECT_HOTBAR_7: 6,
+  SELECT_HOTBAR_8: 7,
+  SELECT_HOTBAR_9: 8,
+  SELECT_HOTBAR_10: 9,
 };
 
 /** Maps a raw DOM KeyboardEvent.code string to a semantic InputAction (or null if unbound). */
@@ -79,9 +93,14 @@ export function isMoveAction(action: InputAction): boolean {
   );
 }
 
-/** Returns the zero-based tool belt index for SELECT_TOOL_1..6, or null for non-tool actions. */
+/** Returns the zero-based hotbar column index (0..9) for SELECT_HOTBAR_1..10, or null otherwise. */
+export function getHotbarIndexForAction(action: InputAction): number | null {
+  return HOTBAR_ACTION_INDEX[action] ?? null;
+}
+
+/** Backwards-compatible alias for getHotbarIndexForAction. */
 export function getToolIndexForAction(action: InputAction): number | null {
-  return TOOL_ACTION_INDEX[action] ?? null;
+  return getHotbarIndexForAction(action);
 }
 
 /** Computes an unnormalized movement vector from a set of held semantic actions. */

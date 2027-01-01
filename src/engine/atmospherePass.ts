@@ -68,6 +68,7 @@ export class AtmospherePass {
   private weatherOverlay = new Graphics();
   private paperGrainSprite: TilingSprite;
   private cabinGlowSprite: Sprite;
+  private porchGlowSprite: Sprite;
   private roasterGlowSprite: Sprite;
 
   private rainDrops: RainDrop[] = [];
@@ -103,28 +104,42 @@ export class AtmospherePass {
     this.worldGlowLayer.interactiveChildren = false;
     this.rainRippleLayer.eventMode = 'none';
 
-    // World-space additive hearth glows on Cabin window & Drum Roaster
+    // World-space additive warm hearth light pools (Cabin window, porch lantern & Drum Roaster)
     this.cabinGlowSprite = new Sprite(registry.glow_warm);
     this.cabinGlowSprite.anchor.set(0.5, 0.5);
     this.cabinGlowSprite.blendMode = 'add';
     this.cabinGlowSprite.position.set(
-      (landmarks.cabinDoor.tx + 0.5) * TILE_SIZE + 26,
+      (landmarks.cabinDoor.tx + 0.5) * TILE_SIZE + 28,
       (landmarks.cabinDoor.ty + 1) * TILE_SIZE - 56
     );
-    this.cabinGlowSprite.scale.set(0.75);
+    this.cabinGlowSprite.scale.set(0.84);
     this.cabinGlowSprite.alpha = 0;
+
+    this.porchGlowSprite = new Sprite(registry.glow_warm);
+    this.porchGlowSprite.anchor.set(0.5, 0.5);
+    this.porchGlowSprite.blendMode = 'add';
+    this.porchGlowSprite.position.set(
+      (landmarks.cabinDoor.tx + 0.5) * TILE_SIZE - 18,
+      (landmarks.cabinDoor.ty + 1) * TILE_SIZE - 26
+    );
+    this.porchGlowSprite.scale.set(0.62);
+    this.porchGlowSprite.alpha = 0;
 
     this.roasterGlowSprite = new Sprite(registry.glow_warm);
     this.roasterGlowSprite.anchor.set(0.5, 0.5);
     this.roasterGlowSprite.blendMode = 'add';
     this.roasterGlowSprite.position.set(
       (landmarks.roasterAnchor.tx + 1) * TILE_SIZE - 2,
-      (landmarks.roasterAnchor.ty + 1) * TILE_SIZE - 46
+      (landmarks.roasterAnchor.ty + 1) * TILE_SIZE - 44
     );
-    this.roasterGlowSprite.scale.set(0.62);
+    this.roasterGlowSprite.scale.set(0.7);
     this.roasterGlowSprite.alpha = 0;
 
-    this.worldGlowLayer.addChild(this.cabinGlowSprite, this.roasterGlowSprite);
+    this.worldGlowLayer.addChild(
+      this.cabinGlowSprite,
+      this.porchGlowSprite,
+      this.roasterGlowSprite
+    );
 
     // Seamless full-viewport Global Paper-Grain overlay (~5.5% warm tactile tooth, zero pointer interference)
     this.paperGrainSprite = new TilingSprite({
@@ -206,7 +221,7 @@ export class AtmospherePass {
     roasterActive: boolean
   ): void {
     this.drawSeasonWashAndLeaves(dt, elapsed, season);
-    this.drawDuskAndGlows(elapsed, timeMinutes, roasterActive);
+    this.drawDuskAndGlows(elapsed, timeMinutes, weather, roasterActive);
     this.drawWeather(dt, elapsed, weather);
   }
 
@@ -218,11 +233,11 @@ export class AtmospherePass {
       if (season === 'summer') {
         this.seasonOverlay
           .rect(0, 0, this.viewW, this.viewH)
-          .fill({ color: 0xf4c542, alpha: 0.05 });
+          .fill({ color: 0xf4c542, alpha: 0.045 });
       } else if (season === 'autumn') {
         this.seasonOverlay
           .rect(0, 0, this.viewW, this.viewH)
-          .fill({ color: 0xd47626, alpha: 0.08 });
+          .fill({ color: 0xd47626, alpha: 0.07 });
       }
     }
 
@@ -246,46 +261,60 @@ export class AtmospherePass {
   private drawDuskAndGlows(
     elapsed: number,
     timeMinutes: number,
+    weather: WeatherType,
     roasterActive: boolean
   ): void {
     const dusk = computeDuskFactor(timeMinutes);
-    const duskKey = `${Math.round(dusk * 200)}:${this.viewW}x${this.viewH}`;
+    const duskKey = `${Math.round(dusk * 200)}:${weather}:${this.viewW}x${this.viewH}`;
     if (duskKey !== this.lastDuskKey) {
       this.lastDuskKey = duskKey;
       this.duskOverlay.clear();
 
       if (dusk > 0.005) {
-        const goldenPeak = Math.sin(Math.min(1, dusk * 1.15) * Math.PI);
-        const warmAlpha = goldenPeak * 0.14;
+        // Brief warm alpenglow peak transitioning into crisp cool indigo-slate twilight
+        const goldenPeak = Math.sin(Math.min(1, dusk * 1.25) * Math.PI);
+        const warmAlpha = goldenPeak * 0.11;
         if (warmAlpha > 0.004) {
           this.duskOverlay
             .rect(0, 0, this.viewW, this.viewH)
-            .fill({ color: 0xd97634, alpha: warmAlpha });
+            .fill({ color: 0xd97a38, alpha: warmAlpha });
         }
-        const nightAlpha = Math.pow(dusk, 1.35) * 0.34;
-        if (nightAlpha > 0.004) {
+        const coolTwilightAlpha = Math.pow(dusk, 1.15) * 0.36;
+        if (coolTwilightAlpha > 0.004) {
           this.duskOverlay
             .rect(0, 0, this.viewW, this.viewH)
-            .fill({ color: 0x1d1f40, alpha: nightAlpha });
+            .fill({ color: 0x1b2a47, alpha: coolTwilightAlpha });
         }
       }
     }
 
-    const flicker = 0.92 + Math.sin(elapsed * 5.2) * 0.05 + Math.cos(elapsed * 8.7) * 0.03;
+    const flicker = 0.93 + Math.sin(elapsed * 5.2) * 0.045 + Math.cos(elapsed * 8.7) * 0.025;
+    const overcastBoost = weather === 'rainy' ? 0.34 : weather === 'misty' ? 0.18 : 0;
 
-    const cabinTargetAlpha = dusk > 0.04 ? Math.min(0.95, dusk * 1.15) * flicker : 0;
+    // Warm additive hearth light pools contrast naturally against cool dusk & rain shadows
+    const cabinBase = Math.max(overcastBoost, dusk > 0.02 ? Math.min(1.0, dusk * 1.28) : 0);
+    const cabinTargetAlpha = cabinBase * flicker;
     this.cabinGlowSprite.visible = cabinTargetAlpha > 0.005;
     if (this.cabinGlowSprite.visible) {
-      this.cabinGlowSprite.alpha = cabinTargetAlpha;
-      this.cabinGlowSprite.scale.set((0.68 + dusk * 0.36) * flicker);
+      this.cabinGlowSprite.alpha = Math.min(1, cabinTargetAlpha);
+      this.cabinGlowSprite.scale.set((0.74 + cabinBase * 0.42) * flicker);
     }
 
-    const roasterGlowBase = roasterActive ? 0.9 : dusk > 0.12 ? dusk * 0.8 : 0;
+    const porchAlpha = cabinBase * 0.72 * flicker;
+    this.porchGlowSprite.visible = porchAlpha > 0.005;
+    if (this.porchGlowSprite.visible) {
+      this.porchGlowSprite.alpha = porchAlpha;
+      this.porchGlowSprite.scale.set((0.52 + cabinBase * 0.28) * flicker);
+    }
+
+    const roasterGlowBase = roasterActive
+      ? 0.96
+      : Math.max(overcastBoost * 0.75, dusk > 0.08 ? dusk * 0.92 : 0);
     const roasterAlpha = roasterGlowBase * flicker;
     this.roasterGlowSprite.visible = roasterAlpha > 0.005;
     if (this.roasterGlowSprite.visible) {
       this.roasterGlowSprite.alpha = roasterAlpha;
-      this.roasterGlowSprite.scale.set((0.55 + roasterGlowBase * 0.32) * flicker);
+      this.roasterGlowSprite.scale.set((0.58 + roasterGlowBase * 0.36) * flicker);
     }
   }
 
@@ -298,11 +327,12 @@ export class AtmospherePass {
     if (weather === 'sunny') return;
 
     if (weather === 'misty') {
-      overlay.rect(0, 0, this.viewW, this.viewH).fill({ color: PALETTE.parchment, alpha: 0.06 });
+      // Cool highland alpine mist wash so warm cabin windows glow softly through morning fog
+      overlay.rect(0, 0, this.viewW, this.viewH).fill({ color: 0x627c98, alpha: 0.065 });
       const bands = [
-        { yFrac: 0.08, h: 92, speed: 14, phase: 0, alpha: 0.2 },
+        { yFrac: 0.08, h: 92, speed: 14, phase: 0, alpha: 0.19 },
         { yFrac: 0.2, h: 74, speed: -10, phase: 220, alpha: 0.14 },
-        { yFrac: 0.84, h: 86, speed: 11, phase: 410, alpha: 0.15 },
+        { yFrac: 0.84, h: 86, speed: 11, phase: 410, alpha: 0.14 },
       ];
       for (const band of bands) {
         const span = this.viewW + 460;
@@ -311,16 +341,16 @@ export class AtmospherePass {
         const by = band.yFrac * this.viewH;
         overlay
           .ellipse(bx, by, 260, band.h * 0.55)
-          .fill({ color: PALETTE.parchment, alpha: band.alpha });
+          .fill({ color: 0xeaf0f5, alpha: band.alpha });
         overlay
           .ellipse(bx + this.viewW * 0.55, by + 18, 290, band.h * 0.48)
-          .fill({ color: PALETTE.parchment, alpha: band.alpha * 0.85 });
+          .fill({ color: 0xeaf0f5, alpha: band.alpha * 0.85 });
       }
       return;
     }
 
-    // Rainy highland shower: 0.12 cool slate wash + pooled diagonal streaks + ground ripples
-    overlay.rect(0, 0, this.viewW, this.viewH).fill({ color: 0x223852, alpha: 0.12 });
+    // Rainy highland shower: cool twilight-slate wash + pooled diagonal streaks + ground ripples
+    overlay.rect(0, 0, this.viewW, this.viewH).fill({ color: 0x1d344e, alpha: 0.15 });
 
     const windX = -150;
     for (const drop of this.rainDrops) {

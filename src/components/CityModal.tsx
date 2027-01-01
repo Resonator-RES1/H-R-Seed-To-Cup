@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  BACKPACK_BASE_CAPACITY,
   BACKPACK_LARGE_CAPACITY,
   BOURBON_SEED_PACK_COST,
   BOURBON_SEED_PACK_QTY,
@@ -88,19 +89,19 @@ export function CityModal() {
         }
       }}
     >
-      <div className="parchment-card flex max-h-[90vh] w-full max-w-xl flex-col rounded-2xl p-5 text-[#2B1B17] sm:p-6">
+      <div className="journal-sheet flex max-h-[90vh] w-full max-w-xl flex-col rounded-2xl p-5 text-[#2B1B17] sm:p-6">
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 id="city-modal-title" className="font-display text-2xl font-extrabold">
               City Market &amp; Supply
             </h2>
-            <p className="mt-0.5 text-xs font-bold text-[#5B4136] sm:text-sm">
+            <p className="mt-0.5 text-xs font-bold text-[#5C4234] sm:text-sm">
               {formatSeasonName(season)} · Day {seasonDay} café contracts &amp; farm upgrades
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1.5 rounded-xl border-2 border-[#2B1B17] bg-[#F5E8CE] px-3 py-1.5 text-sm font-extrabold tabular-nums">
+            <div className="font-mono-num flex items-center gap-1.5 rounded-xl border-2 border-[#2B1B17] bg-[#F1E3C6] px-3 py-1.5 text-sm font-bold">
               <CoinIcon className="h-4 w-4 shrink-0" />
               <span data-testid="city-coins">{coins}c</span>
             </div>
@@ -108,7 +109,7 @@ export function CityModal() {
               type="button"
               aria-label="Close City Market"
               onClick={() => setCityModalOpen(false)}
-              className="parchment-btn flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-base font-extrabold"
+              className="journal-btn flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-base font-extrabold"
             >
               ✕
             </button>
@@ -555,9 +556,9 @@ export function CityModal() {
                   <h3 className="font-display text-base font-extrabold text-[#2B1B17]">
                     Large Backpack ({BACKPACK_LARGE_CAPACITY} Slots)
                   </h3>
-                  <p className="mt-1 text-xs font-bold text-[#5B4136]">
-                    Doubles your Backpack carrying capacity from 12 to {BACKPACK_LARGE_CAPACITY}{' '}
-                    slots for crops, materials, and placeables.
+                  <p className="mt-1 text-xs font-bold text-[#5C4234]">
+                    Expands your Field Pack from {BACKPACK_BASE_CAPACITY} to {BACKPACK_LARGE_CAPACITY}{' '}
+                    slots and unlocks Row II hotbar cycling with Tab.
                   </p>
                 </div>
                 {inventory.upgrades.largeBackpack ? (

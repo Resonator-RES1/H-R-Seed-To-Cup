@@ -1,11 +1,12 @@
 import React from 'react';
-import { ToolId, WeatherType } from '../engine/worldConfig';
+import { SeasonType, ToolId, WeatherType } from '../engine/worldConfig';
 
 interface IconProps {
   className?: string;
   active?: boolean;
   golden?: boolean;
   pearl?: boolean;
+  copper?: boolean;
 }
 
 const INK = '#2B1B17';
@@ -16,36 +17,51 @@ export function ToolIcon({
   active = false,
   golden = false,
   pearl = false,
+  copper = false,
 }: IconProps & { id: ToolId }) {
   switch (id) {
     case 'pickaxe':
       return (
         <svg viewBox="0 0 36 36" className={className} fill="none" aria-hidden="true">
-          <path
-            d="M8 29L23 14"
+          {/* Hickory haft with warm top-left highlight & leather grip wrap */}
+          <path d="M7.5 29.5L23 14" stroke={INK} strokeWidth="5.4" strokeLinecap="round" />
+          <path d="M7.5 29.5L23 14" stroke="#B9824D" strokeWidth="3.0" strokeLinecap="round" />
+          <path d="M8.5 28.2L22 14.7" stroke="#DFB17B" strokeWidth="1.0" strokeLinecap="round" />
+          {/* Leather grip wraps */}
+          <path d="M9.5 24.5L12.5 27.5M12 22L15 25" stroke="#6E3B20" strokeWidth="1.4" strokeLinecap="round" />
+          {/* Forged iron collar */}
+          <rect
+            x="17.8"
+            y="12.2"
+            width="5.6"
+            height="5.6"
+            rx="1.2"
+            transform="rotate(45 20.6 15)"
+            fill="#666E77"
             stroke={INK}
-            strokeWidth="5"
-            strokeLinecap="round"
+            strokeWidth="1.8"
           />
+          {/* Curved double-taper alpine pick head */}
           <path
-            d="M8 29L23 14"
-            stroke="#B6804E"
-            strokeWidth="2.6"
-            strokeLinecap="round"
-          />
-          <path
-            d="M12 9C17 7 23 10 27 16L24 18C21 14 17 12 13 12L12 9Z"
-            fill="#8D959E"
+            d="M11.5 9.5C16.5 6.8 23.2 9.4 27.8 15.6C29.4 18.8 29.6 22.8 28.2 25.4C26.4 22.4 24.5 19.6 21.8 17C19 14.3 15.6 12.6 12.4 12.2L11.5 9.5Z"
+            fill="#8F98A2"
             stroke={INK}
-            strokeWidth="2"
+            strokeWidth="2.0"
             strokeLinejoin="round"
           />
+          {/* Sunlit forged bevel along top-left steel edge */}
           <path
-            d="M20 11L25 16L28 24L23 19L18 14L20 11Z"
-            fill="#6E767E"
-            stroke={INK}
-            strokeWidth="2"
-            strokeLinejoin="round"
+            d="M13 10.2C17.2 8.4 22.5 10.8 26.2 15.4"
+            stroke="#D6DFE7"
+            strokeWidth="1.3"
+            strokeLinecap="round"
+          />
+          {/* Cool bottom-right bevel shade */}
+          <path
+            d="M21.2 16.4L27.2 23.5"
+            stroke="#59616A"
+            strokeWidth="1.3"
+            strokeLinecap="round"
           />
         </svg>
       );
@@ -53,76 +69,153 @@ export function ToolIcon({
     case 'hoe':
       return (
         <svg viewBox="0 0 36 36" className={className} fill="none" aria-hidden="true">
-          <path d="M8 29L24 13" stroke={INK} strokeWidth="5" strokeLinecap="round" />
-          <path d="M8 29L24 13" stroke="#B6804E" strokeWidth="2.6" strokeLinecap="round" />
+          {/* Ash wood handle */}
+          <path d="M7.5 29.5L24.2 12.8" stroke={INK} strokeWidth="5.4" strokeLinecap="round" />
+          <path d="M7.5 29.5L24.2 12.8" stroke="#C08952" strokeWidth="3.0" strokeLinecap="round" />
+          <path d="M8.5 28.3L23.2 13.6" stroke="#E5BA85" strokeWidth="1.0" strokeLinecap="round" />
+          {/* Forged iron socket */}
+          <circle cx="22.8" cy="14.2" r="2.7" fill="#68707A" stroke={INK} strokeWidth="1.8" />
+          {/* Broad bevel-edged field blade */}
           <path
-            d="M20 9L28 17L24 23L19 16L20 9Z"
-            fill="#8D959E"
+            d="M21.5 9.2L29.2 16.9L25.4 24.4L19.4 17.6L21.5 9.2Z"
+            fill="#949DA6"
             stroke={INK}
-            strokeWidth="2"
+            strokeWidth="2.0"
             strokeLinejoin="round"
           />
+          {/* Sharp sunlit digging edge */}
+          <path d="M22.2 11.2L27.7 16.7" stroke="#DDE4EC" strokeWidth="1.3" strokeLinecap="round" />
+          <path d="M24.8 22.8L27.8 17.4" stroke="#5B636C" strokeWidth="1.4" strokeLinecap="round" />
         </svg>
       );
 
-    case 'watering_can':
+    case 'watering_can': {
+      const bodyFill = copper
+        ? '#D98646'
+        : active
+          ? '#FBF3E2'
+          : '#C4512D';
+      const bodyShade = copper
+        ? '#A45724'
+        : active
+          ? '#E4D0AE'
+          : '#933519';
+      const bodyHi = copper
+        ? '#F7C98F'
+        : active
+          ? '#FFFFFF'
+          : '#E88360';
+      const roseFill = copper ? '#F2BE49' : bodyShade;
       return (
         <svg viewBox="0 0 36 36" className={className} fill="none" aria-hidden="true">
+          {/* Arched back-to-top handle */}
           <path
-            d="M10 16C7 16 6 12 9 10C12 8 17 10 17 14"
+            d="M10.5 16.5C6.8 16.5 5.6 12.2 8.8 9.6C12 7.2 17.4 9.5 17.4 13.8"
             stroke={INK}
-            strokeWidth="2.2"
+            strokeWidth="2.6"
             strokeLinecap="round"
           />
           <path
-            d="M22 20L30 14L31 17L23 24Z"
-            fill={active ? '#FBF1DE' : '#C4512D'}
+            d="M10.2 16C7.2 15.8 6.4 12.2 9.1 10.1"
+            stroke={bodyHi}
+            strokeWidth="1.0"
+            strokeLinecap="round"
+          />
+          {/* Long spout */}
+          <path
+            d="M21.8 20.5L29.6 13.8L31.4 16.6L22.8 24.4Z"
+            fill={bodyFill}
             stroke={INK}
-            strokeWidth="2"
+            strokeWidth="2.0"
             strokeLinejoin="round"
           />
+          {/* Brass / enamel sprinkler rose */}
           <ellipse
-            cx="30.5"
-            cy="15.5"
-            rx="1.8"
-            ry="3.2"
-            transform="rotate(-25 30.5 15.5)"
-            fill={active ? '#F0DFC2' : '#9E3C1E'}
+            cx="30.8"
+            cy="15.1"
+            rx="2.1"
+            ry="3.6"
+            transform="rotate(-28 30.8 15.1)"
+            fill={roseFill}
             stroke={INK}
             strokeWidth="1.8"
           />
+          {/* Main vessel body */}
           <rect
-            x="9"
-            y="14"
-            width="14"
-            height="13"
-            rx="4"
-            fill={active ? '#FBF1DE' : '#C4512D'}
+            x="8.8"
+            y="13.8"
+            width="14.4"
+            height="13.6"
+            rx="3.8"
+            fill={bodyFill}
             stroke={INK}
             strokeWidth="2.1"
           />
-          <ellipse cx="16" cy="14.5" rx="4.5" ry="2" fill={active ? '#D9C2A0' : '#852E15'} stroke={INK} strokeWidth="1.6" />
+          {/* Left sunlit curve & right shade band */}
+          <path d="M11.2 16.2V25" stroke={bodyHi} strokeWidth="1.8" strokeLinecap="round" opacity="0.85" />
+          <path d="M20.8 16.2V25.2" stroke={bodyShade} strokeWidth="2.2" strokeLinecap="round" opacity="0.7" />
+          {/* Top fill rim */}
+          <ellipse
+            cx="16"
+            cy="14.4"
+            rx="4.8"
+            ry="2.0"
+            fill={bodyShade}
+            stroke={INK}
+            strokeWidth="1.6"
+          />
+          {/* Copper band detail on upgraded 1x3 can */}
+          {copper && (
+            <path d="M9.6 21.6H22.4" stroke="#F7D58B" strokeWidth="1.5" strokeLinecap="round" />
+          )}
         </svg>
       );
+    }
 
     case 'harvest_basket':
       return (
         <svg viewBox="0 0 36 36" className={className} fill="none" aria-hidden="true">
+          {/* Arched woven rattan handle */}
           <path
-            d="M10 16C10 9 26 9 26 16"
+            d="M10 15.5C10 8.2 26 8.2 26 15.5"
             stroke={INK}
-            strokeWidth="2.4"
+            strokeWidth="3.2"
             strokeLinecap="round"
           />
           <path
-            d="M7 16H29L26 28C25.5 29.5 24 30 22 30H14C12 30 10.5 29.5 10 28L7 16Z"
+            d="M10 15.5C10 8.2 26 8.2 26 15.5"
+            stroke="#DFB176"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+          />
+          {/* Basket body */}
+          <path
+            d="M6.8 16H29.2L26.2 28.2C25.7 29.8 24.1 30.5 22 30.5H14C11.9 30.5 10.3 29.8 9.8 28.2L6.8 16Z"
             fill="#CFA068"
             stroke={INK}
             strokeWidth="2.1"
             strokeLinejoin="round"
           />
-          <path d="M9 20H27M10 24.5H26M14 16L15 30M22 16L21 30" stroke={INK} strokeWidth="1.5" />
-          <rect x="6" y="14.5" width="24" height="3.5" rx="1.7" fill="#E2B880" stroke={INK} strokeWidth="1.8" />
+          {/* Right shadow & weave crosshatch (Tier 2 warm brown) */}
+          <path d="M23.5 16.8L25.4 28.5L21 29.5L20 16.8Z" fill="#B27E46" opacity="0.55" />
+          <path
+            d="M9 20.2H27M10 24.6H26M14 16.5L15 29.8M22 16.5L21 29.8"
+            stroke="#7C4E28"
+            strokeWidth="1.35"
+            strokeLinecap="round"
+          />
+          {/* Rolled rim lip */}
+          <rect
+            x="5.6"
+            y="14.2"
+            width="24.8"
+            height="3.8"
+            rx="1.9"
+            fill="#E6BE86"
+            stroke={INK}
+            strokeWidth="1.9"
+          />
+          <path d="M8 15.6H21" stroke="#FAF0D8" strokeWidth="1.0" strokeLinecap="round" opacity="0.8" />
         </svg>
       );
 
@@ -130,26 +223,26 @@ export function ToolIcon({
       return (
         <svg viewBox="0 0 36 36" className={className} fill="none" aria-hidden="true">
           <path
-            d="M11 8L25 8L27 28C27 29.5 25.5 30 24 30H12C10.5 30 9 29.5 9 28L11 8Z"
-            fill={pearl ? '#F6DCE1' : golden ? '#F5D678' : '#DFC498'}
+            d="M10.5 7.5L25.5 7.5L27.2 28.2C27.2 29.6 25.8 30.4 24.2 30.4H11.8C10.2 30.4 8.8 29.6 8.8 28.2L10.5 7.5Z"
+            fill={pearl ? '#F6DCE1' : golden ? '#F6D97C' : '#E3C79A'}
             stroke={INK}
             strokeWidth="2.1"
             strokeLinejoin="round"
           />
-          <path d="M11 11.5H25" stroke={INK} strokeWidth="1.8" />
+          <path d="M10.6 11.4H25.4" stroke="#8C6740" strokeWidth="1.5" />
           <ellipse
             cx="18"
             cy="21"
-            rx="4.2"
-            ry="5.5"
+            rx="4.4"
+            ry="5.8"
             transform="rotate(-18 18 21)"
-            fill={pearl ? '#D68FA0' : golden ? '#E8B931' : '#6E4730'}
+            fill={pearl ? '#D68FA0' : golden ? '#DF9E1A' : '#6E4730'}
             stroke={INK}
             strokeWidth="1.8"
           />
           <path
             d="M16.5 16.5C18.5 19.5 18 22.5 19.5 25.5"
-            stroke={pearl ? '#FFF7F9' : golden ? '#FFF7D0' : '#FBF1DE'}
+            stroke={pearl ? '#FFF7F9' : golden ? '#FFF7D0' : '#FBF3E2'}
             strokeWidth="1.4"
             strokeLinecap="round"
           />
@@ -159,13 +252,30 @@ export function ToolIcon({
     case 'shears':
       return (
         <svg viewBox="0 0 36 36" className={className} fill="none" aria-hidden="true">
-          <path d="M16 17L26 7C28 9 26 14 21 18L16 17Z" fill="#B5BDC4" stroke={INK} strokeWidth="2" strokeLinejoin="round" />
-          <path d="M18 19L29 12C29 16 25 20 20 22L18 19Z" fill="#8D959E" stroke={INK} strokeWidth="2" strokeLinejoin="round" />
-          <circle cx="11.5" cy="23.5" r="4.2" fill="#C4512D" stroke={INK} strokeWidth="2" />
-          <circle cx="11.5" cy="23.5" r="1.6" fill="#FBF1DE" />
-          <circle cx="18.5" cy="27.5" r="4.2" fill="#C4512D" stroke={INK} strokeWidth="2" />
-          <circle cx="18.5" cy="27.5" r="1.6" fill="#FBF1DE" />
-          <circle cx="18" cy="18" r="1.8" fill={INK} />
+          {/* Upper forged steel pruning blade */}
+          <path
+            d="M15.8 17.2L26.2 6.8C28.4 9.2 26.2 14.4 21 18.4L15.8 17.2Z"
+            fill="#C2CBD2"
+            stroke={INK}
+            strokeWidth="2.0"
+            strokeLinejoin="round"
+          />
+          <path d="M18.2 15.2L25.4 8.4" stroke="#EFF5F9" strokeWidth="1.1" strokeLinecap="round" />
+          {/* Lower counter blade */}
+          <path
+            d="M17.8 19L29.4 11.8C29.4 16 25.4 20.2 20 22.2L17.8 19Z"
+            fill="#8D969F"
+            stroke={INK}
+            strokeWidth="2.0"
+            strokeLinejoin="round"
+          />
+          {/* Terracotta enameled grip rings */}
+          <circle cx="11.4" cy="23.4" r="4.4" fill="#C4512D" stroke={INK} strokeWidth="2.0" />
+          <circle cx="11.4" cy="23.4" r="1.7" fill="#FBF3E2" stroke={INK} strokeWidth="1.2" />
+          <circle cx="18.6" cy="27.6" r="4.4" fill="#B24322" stroke={INK} strokeWidth="2.0" />
+          <circle cx="18.6" cy="27.6" r="1.7" fill="#FBF3E2" stroke={INK} strokeWidth="1.2" />
+          {/* Brass pivot rivet */}
+          <circle cx="18" cy="18.2" r="2.2" fill="#E8B931" stroke={INK} strokeWidth="1.4" />
         </svg>
       );
   }
@@ -174,11 +284,12 @@ export function ToolIcon({
 export function SunIcon({ className = 'w-5 h-5' }: IconProps) {
   return (
     <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
-      <circle cx="12" cy="12" r="4.5" fill="#F2BE49" stroke={INK} strokeWidth="1.9" />
+      <circle cx="12" cy="12" r="4.8" fill="#F4C54C" stroke={INK} strokeWidth="1.85" />
+      <circle cx="10.7" cy="10.7" r="1.4" fill="#FFF3C4" />
       <path
-        d="M12 2.5V5M12 19V21.5M2.5 12H5M19 12H21.5M5.3 5.3L7.1 7.1M16.9 16.9L18.7 18.7M18.7 5.3L16.9 7.1M7.1 16.9L5.3 18.7"
-        stroke={INK}
-        strokeWidth="1.9"
+        d="M12 2.4V4.8M12 19.2V21.6M2.4 12H4.8M19.2 12H21.6M5.2 5.2L7 7M17 17L18.8 18.8M18.8 5.2L17 7M7 17L5.2 18.8"
+        stroke="#C47C22"
+        strokeWidth="2.0"
         strokeLinecap="round"
       />
     </svg>
@@ -190,17 +301,13 @@ export function MistIcon({ className = 'w-5 h-5' }: IconProps) {
     <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
       <path
         d="M6.5 13H17.5C19.2 13 20.5 11.7 20.5 10C20.5 8.4 19.3 7.2 17.7 7C17.1 5 15.2 3.5 13 3.5C10.5 3.5 8.5 5.4 8.3 7.8C6.6 8 5.2 9.4 5.2 11.1C5.2 12.2 5.8 13 6.5 13Z"
-        fill="#E9E0CE"
+        fill="#E5E9ED"
         stroke={INK}
         strokeWidth="1.8"
         strokeLinejoin="round"
       />
-      <path
-        d="M4 16.5H18M6.5 20H20"
-        stroke={INK}
-        strokeWidth="1.9"
-        strokeLinecap="round"
-      />
+      <path d="M4.2 16.5H17.8" stroke="#6B7E91" strokeWidth="1.9" strokeLinecap="round" />
+      <path d="M6.8 19.8H19.8" stroke="#8A9CAC" strokeWidth="1.8" strokeLinecap="round" />
     </svg>
   );
 }
@@ -210,7 +317,7 @@ export function RainIcon({ className = 'w-5 h-5' }: IconProps) {
     <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
       <path
         d="M6.5 13.5H17.5C19.2 13.5 20.5 12.2 20.5 10.5C20.5 8.9 19.3 7.7 17.7 7.5C17.1 5.5 15.2 4 13 4C10.5 4 8.5 5.9 8.3 8.3C6.6 8.5 5.2 9.9 5.2 11.6C5.2 12.7 5.8 13.5 6.5 13.5Z"
-        fill="#A4C4DC"
+        fill="#9CC0DA"
         stroke={INK}
         strokeWidth="1.8"
         strokeLinejoin="round"
@@ -218,7 +325,7 @@ export function RainIcon({ className = 'w-5 h-5' }: IconProps) {
       <path
         d="M8.5 16.5L7.3 19.8M13 16.5L11.8 19.8M17.5 16.5L16.3 19.8"
         stroke="#2E75A8"
-        strokeWidth="2"
+        strokeWidth="2.0"
         strokeLinecap="round"
       />
     </svg>
@@ -234,19 +341,74 @@ export function WeatherIcon({
   return <SunIcon className={className} />;
 }
 
+export function SeasonEmblem({
+  season,
+  className = 'w-4 h-4',
+}: IconProps & { season: SeasonType }) {
+  if (season === 'summer') {
+    return (
+      <svg viewBox="0 0 20 20" className={className} fill="none" aria-hidden="true">
+        <circle cx="10" cy="10" r="4.5" fill="#F2BE49" stroke={INK} strokeWidth="1.6" />
+        <path
+          d="M10 2V4M10 16V18M2 10H4M16 10H18M4.3 4.3L5.8 5.8M14.2 14.2L15.7 15.7M15.7 4.3L14.2 5.8M5.8 14.2L4.3 15.7"
+          stroke="#C47C22"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  }
+  if (season === 'autumn') {
+    return (
+      <svg viewBox="0 0 20 20" className={className} fill="none" aria-hidden="true">
+        <path
+          d="M10 2.5C14.5 5 16 9.2 14.2 13.4C12.8 15 11.4 15.6 10 15.8C8.6 15.6 7.2 15 5.8 13.4C4 9.2 5.5 5 10 2.5Z"
+          fill="#D96B2B"
+          stroke={INK}
+          strokeWidth="1.6"
+          strokeLinejoin="round"
+        />
+        <path d="M10 5.5V17.8" stroke="#6E3114" strokeWidth="1.5" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  // Spring pressed coffee blossom
+  return (
+    <svg viewBox="0 0 20 20" className={className} fill="none" aria-hidden="true">
+      <circle cx="10" cy="5.5" r="3" fill="#FFF8EA" stroke={INK} strokeWidth="1.4" />
+      <circle cx="14.3" cy="8.6" r="3" fill="#FFF8EA" stroke={INK} strokeWidth="1.4" />
+      <circle cx="12.6" cy="13.5" r="3" fill="#FFF8EA" stroke={INK} strokeWidth="1.4" />
+      <circle cx="7.4" cy="13.5" r="3" fill="#FFF8EA" stroke={INK} strokeWidth="1.4" />
+      <circle cx="5.7" cy="8.6" r="3" fill="#FFF8EA" stroke={INK} strokeWidth="1.4" />
+      <circle cx="10" cy="10" r="2.5" fill="#E8B931" stroke={INK} strokeWidth="1.3" />
+    </svg>
+  );
+}
+
 export function CoffeeCupIcon({ className = 'w-6 h-6' }: IconProps) {
   return (
     <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
       <path
         d="M4.5 9H16.5V15C16.5 18.3 13.8 20.5 10.5 20.5C7.2 20.5 4.5 18.3 4.5 15V9Z"
-        fill="#FBF1DE"
+        fill="#FBF3E2"
         stroke={INK}
         strokeWidth="1.9"
         strokeLinejoin="round"
       />
-      <path d="M16.5 10.5H18.5C19.9 10.5 21 11.6 21 13C21 14.4 19.9 15.5 18.5 15.5H16.5" stroke={INK} strokeWidth="1.9" strokeLinecap="round" />
-      <ellipse cx="10.5" cy="9" rx="6" ry="2" fill="#6E4730" stroke={INK} strokeWidth="1.6" />
-      <path d="M8.5 5.2C8.5 4 9.5 3.5 9.5 2.5M12 5.2C12 4 13 3.5 13 2.5" stroke={INK} strokeWidth="1.5" strokeLinecap="round" />
+      <path d="M6.8 11.2V16" stroke="#FFFFFF" strokeWidth="1.4" strokeLinecap="round" opacity="0.8" />
+      <path
+        d="M16.5 10.5H18.5C19.9 10.5 21 11.6 21 13C21 14.4 19.9 15.5 18.5 15.5H16.5"
+        stroke={INK}
+        strokeWidth="1.9"
+        strokeLinecap="round"
+      />
+      <ellipse cx="10.5" cy="9" rx="6" ry="2.1" fill="#6E4730" stroke={INK} strokeWidth="1.6" />
+      <path
+        d="M8.5 5.2C8.5 4 9.5 3.5 9.5 2.5M12 5.2C12 4 13 3.5 13 2.5"
+        stroke="#8B6349"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }
@@ -254,9 +416,10 @@ export function CoffeeCupIcon({ className = 'w-6 h-6' }: IconProps) {
 export function CoinIcon({ className = 'w-5 h-5' }: IconProps) {
   return (
     <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
-      <circle cx="12" cy="12" r="8.5" fill="#F2BE49" stroke={INK} strokeWidth="2" />
-      <circle cx="12" cy="12" r="5.5" stroke="#B68023" strokeWidth="1.5" />
-      <path d="M12 8.5V15.5" stroke={INK} strokeWidth="1.6" strokeLinecap="round" />
+      <circle cx="12" cy="12" r="8.6" fill="#E8B931" stroke={INK} strokeWidth="2.0" />
+      <circle cx="12" cy="12" r="5.8" fill="#F4CE5C" stroke="#A6721D" strokeWidth="1.4" />
+      <path d="M9.4 9.4C10.4 8.3 12 8.2 13.2 8.6" stroke="#FFF4C2" strokeWidth="1.3" strokeLinecap="round" />
+      <path d="M12 8.6V15.4" stroke={INK} strokeWidth="1.6" strokeLinecap="round" />
     </svg>
   );
 }
@@ -279,81 +442,101 @@ export function HarvestSackIcon({ className = 'w-5 h-5' }: IconProps) {
 export function TitleBannerEmblem() {
   return (
     <svg
-      viewBox="0 0 560 148"
-      className="w-full max-w-[500px] h-auto drop-shadow-[0_6px_0_rgba(43,27,23,0.45)]"
+      viewBox="0 0 580 162"
+      className="h-auto w-full max-w-[520px] drop-shadow-[0_7px_0_rgba(43,27,23,0.48)]"
       fill="none"
       role="img"
       aria-label="Hearth and Roast: Seed-to-Cup"
     >
       {/* Left ribbon tail */}
       <path
-        d="M16 42L82 42L82 104L16 104L36 73L16 42Z"
-        fill="#E8D4B2"
+        d="M16 48L86 48L86 112L16 112L38 80L16 48Z"
+        fill="#E5D0AC"
         stroke={INK}
-        strokeWidth="3.5"
+        strokeWidth="3.4"
         strokeLinejoin="round"
       />
       {/* Right ribbon tail */}
       <path
-        d="M544 42L478 42L478 104L544 104L524 73L544 42Z"
-        fill="#E8D4B2"
+        d="M564 48L494 48L494 112L564 112L542 80L564 48Z"
+        fill="#E5D0AC"
         stroke={INK}
-        strokeWidth="3.5"
+        strokeWidth="3.4"
         strokeLinejoin="round"
       />
       {/* Ribbon fold shadows */}
-      <path d="M68 94L82 104L82 86L68 94Z" fill="#B69974" stroke={INK} strokeWidth="2.5" strokeLinejoin="round" />
-      <path d="M492 94L478 104L478 86L492 94Z" fill="#B69974" stroke={INK} strokeWidth="2.5" strokeLinejoin="round" />
+      <path d="M70 100L86 112L86 92L70 100Z" fill="#AE906A" stroke={INK} strokeWidth="2.4" strokeLinejoin="round" />
+      <path d="M510 100L494 112L494 92L510 100Z" fill="#AE906A" stroke={INK} strokeWidth="2.4" strokeLinejoin="round" />
 
-      {/* Main parchment banner plaque */}
+      {/* Outer roasted walnut plaque border */}
       <rect
-        x="68"
-        y="22"
-        width="424"
-        height="76"
-        rx="14"
-        fill="#FBF1DE"
+        x="66"
+        y="24"
+        width="448"
+        height="88"
+        rx="16"
+        fill="#5B3A29"
         stroke={INK}
         strokeWidth="3.8"
       />
+      {/* Inner cream Field Journal parchment sheet */}
       <rect
-        x="76"
-        y="30"
-        width="408"
-        height="60"
-        rx="9"
-        stroke="#D4BC96"
-        strokeWidth="2"
+        x="75"
+        y="33"
+        width="430"
+        height="70"
+        rx="10"
+        fill="#FBF3E2"
+        stroke={INK}
+        strokeWidth="2.2"
+      />
+      <rect
+        x="81"
+        y="39"
+        width="418"
+        height="58"
+        rx="6"
+        stroke="#D4B98F"
+        strokeWidth="1.6"
+        strokeDasharray="4 3"
       />
 
-      {/* Coffee cherry sprig accent top center */}
-      <g transform="translate(280, 20)">
-        <path d="M-26 2Q-12 -12 0 0Q-12 6 -26 2Z" fill="#4E9455" stroke={INK} strokeWidth="2.2" />
-        <path d="M26 2Q12 -12 0 0Q12 6 26 2Z" fill="#4E9455" stroke={INK} strokeWidth="2.2" />
-        <circle cx="-6" cy="-1" r="6" fill="#C4512D" stroke={INK} strokeWidth="2.2" />
-        <circle cx="6" cy="-1" r="6" fill="#D63C2B" stroke={INK} strokeWidth="2.2" />
-        <circle cx="0" cy="-7" r="6.2" fill="#D63C2B" stroke={INK} strokeWidth="2.2" />
-        <circle cx="-1.5" cy="-9" r="1.8" fill="#F8A89A" />
+      {/* Brass corner rivets */}
+      <circle cx="88" cy="46" r="3.4" fill="#E8B931" stroke={INK} strokeWidth="1.4" />
+      <circle cx="492" cy="46" r="3.4" fill="#E8B931" stroke={INK} strokeWidth="1.4" />
+      <circle cx="88" cy="90" r="3.4" fill="#E8B931" stroke={INK} strokeWidth="1.4" />
+      <circle cx="492" cy="90" r="3.4" fill="#E8B931" stroke={INK} strokeWidth="1.4" />
+
+      {/* Botanical Coffee Cherry & Leaf Crest top center */}
+      <g transform="translate(290, 22)">
+        <path d="M-36 5Q-18 -13 0 2Q-16 10 -36 5Z" fill="#3E7C52" stroke={INK} strokeWidth="2.2" />
+        <path d="M36 5Q18 -13 0 2Q16 10 36 5Z" fill="#3E7C52" stroke={INK} strokeWidth="2.2" />
+        <path d="M-24 2Q-10 -6 -2 1" stroke="#75B57D" strokeWidth="1.2" strokeLinecap="round" />
+        <path d="M24 2Q10 -6 2 1" stroke="#75B57D" strokeWidth="1.2" strokeLinecap="round" />
+        <circle cx="-7" cy="0" r="6.2" fill="#C4512D" stroke={INK} strokeWidth="2.1" />
+        <circle cx="7" cy="0" r="6.2" fill="#D63C2B" stroke={INK} strokeWidth="2.1" />
+        <circle cx="0" cy="-7" r="6.6" fill="#D63C2B" stroke={INK} strokeWidth="2.1" />
+        <circle cx="-1.8" cy="-9.2" r="2.0" fill="#FAC1B4" />
       </g>
 
-      {/* Main display lettering */}
+      {/* Main Fraunces editorial lettering */}
       <text
-        x="280"
-        y="68"
+        x="290"
+        y="79"
         textAnchor="middle"
         fill={INK}
-        fontFamily="Bricolage Grotesque, system-ui, sans-serif"
+        fontFamily="Fraunces, Georgia, serif"
         fontWeight="800"
-        fontSize="40"
-        letterSpacing="0.5"
+        fontSize="41"
+        letterSpacing="0.4"
       >
         HEARTH &amp; ROAST
       </text>
 
-      {/* Subtitle plaque */}
+      {/* Subtitle terracotta wax plaque */}
       <rect
-        x="170"
-        y="96"
+        x="180"
+        y="104"
         width="220"
         height="34"
         rx="10"
@@ -362,14 +545,14 @@ export function TitleBannerEmblem() {
         strokeWidth="3"
       />
       <text
-        x="280"
-        y="118"
+        x="290"
+        y="126"
         textAnchor="middle"
-        fill="#FBF1DE"
+        fill="#FBF3E2"
         fontFamily="Plus Jakarta Sans, system-ui, sans-serif"
         fontWeight="800"
-        fontSize="15"
-        letterSpacing="2.4"
+        fontSize="14.5"
+        letterSpacing="2.8"
       >
         SEED-TO-CUP
       </text>

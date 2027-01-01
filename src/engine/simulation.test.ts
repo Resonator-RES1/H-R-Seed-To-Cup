@@ -1,15 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  CORE_TOOL_ITEM_IDS,
   addItemToSlots,
   getSlotItemCount,
   sortItemSlots,
+  splitSlotStack,
+  swapOrMergeSlots,
   transferSlotItem,
 } from '../data/items';
 import { HILLSIDE_FARM_MAP, getMapLandmarks, getTileFlags } from '../data/maps/hillsideFarm';
 import { SAVE_SCHEMA_VERSION, parseFarmSave, serializeFarmSave } from '../state/saveManager';
 import { computeDuskFactor } from './atmospherePass';
-import { getMoveVectorFromActions, getToolIndexForAction, mapKeyCodeToAction } from './input';
+import {
+  getHotbarIndexForAction,
+  getMoveVectorFromActions,
+  getToolIndexForAction,
+  mapKeyCodeToAction,
+} from './input';
 import { createSeededRng, createStateRng, hashSeed } from './prng';
 import {
   TILE_SIZE as COORD_TILE_SIZE,
@@ -29,7 +37,11 @@ import {
 } from './roastLogic';
 import {
   SimulationState,
+  STRIDE_FREQ,
   advanceDayState,
+  createFarmerLocomotionState,
+  resolveFacingDirection,
+  stepFarmerLocomotion,
   brewCoffeeState,
   buySeedsState,
   buyUpgradeState,
@@ -37,10 +49,14 @@ import {
   collectDryingRackState,
   completeRoastState,
   craftRecipeState,
+  createInitialBackpackSlots,
+  cycleHotbarRowState,
+  executeEquippedSlotAt,
   executeToolAt,
   findTilePath,
   formatBuffDuration,
   fulfillOrderState,
+  getEquippedSlot,
   isTileWalkable,
   loadDryingRackState,
   placeObjectAtState,
@@ -60,11 +76,15 @@ import {
   CAFFEINATED_DURATION_MINUTES,
   CHEST_CAPACITY,
   COPPER_MAX_WATER,
+  DESIGN_GRID_SUBDIVISIONS,
+  DESIGN_UNIT,
   DRYING_DAYS_REQUIRED,
   GEISHA_SEED_PACK_COST,
   GEISHA_SEED_PACK_QTY,
+  HOTBAR_SLOTS,
   MAX_ENERGY,
   MAX_WATER,
+  MIN_FEATURE_SIZE,
   RAKE_ENERGY_COST,
   REPUTATION_GAIN_SPECIALTY,
   REPUTATION_GAIN_STANDARD,
@@ -75,11 +95,14 @@ import {
   STARTING_BOURBON_SEEDS,
   STARTING_COINS,
   START_TIME_MINUTES,
+  STROKE_INNER,
+  STROKE_OUTER,
   SUMMER_SUNNY_DRYING_DAYS,
   TILE_SIZE,
   UPGRADE_COSTS,
   createEmptyDryingRack,
   createInitialTiles,
+  du,
   generateDailyOrders,
   getReputationTier,
   rollWeatherForSeason,
@@ -138,6 +161,9 @@ function makeState(overrides: Partial<SimulationState> = {}): SimulationState {
     coins: STARTING_COINS,
     backpackCapacity: capacity,
     activeToolIndex: 0,
+    activeHotbarRow: 0,
+    activeHotbarCol: 0,
+    lockHotbarOnSort: true,
     activeSeedVarietal: 'arabica',
     waterLevel: MAX_WATER,
     maxWaterLevel: MAX_WATER,
@@ -572,7 +598,11 @@ test('Phase 4 backpack slots, Auto-Sort, clutter material drops, and Large Backp
 });
 
 test('Phase 4 crafting, placement validation, Storage Chest transfer, Extra Drying Rack curing, and walkable Stone Path', () => {
-  let state = makeState({ weather: 'sunny', tomorrowWeather: 'sunny' });
+  let state = makeState({
+    weather: 'sunny',
+    tomorrowWeather: 'sunny',
+    backpackCapacity: BACKPACK_LARGE_CAPACITY,
+  });
   state = withAddedItem(state, 'wood', 22);
   state = withAddedItem(state, 'stone', 10);
   state = withAddedItem(state, 'arabica_cherries', 4);
@@ -974,6 +1004,185 @@ test('AGENTS.md safeguards: save schemaVersion + legacy version migration, seede
   const held = new Set([mapKeyCodeToAction('KeyD')!, mapKeyCodeToAction('ArrowUp')!]);
   assert.deepEqual(getMoveVectorFromActions(held), { vx: 1, vy: -1 });
 });
+
+test('Farmer directional facing hysteresis, distance-driven walkPhase, and smooth moveBlend', () => {
+  // Deadzone preserves last non-zero facing when idle or near-zero velocity
+  assert.equal(resolveFacingDirection(0, 0, 'left'), 'left');
+  assert.equal(resolveFacingDirection(0.02, -0.03, 'up'), 'up');
+
+  // Hysteresis prevents rapid flicker along near-45-degree diagonals
+  assert.equal(resolveFacingDirection(0.7, 0.72, 'right'), 'right');
+  assert.equal(resolveFacingDirection(0.5, 0.8, 'right'), 'down'); // > 1.22x ratio switches
+  assert.equal(resolveFacingDirection(0.72, -0.7, 'up'), 'up');
+  assert.equal(resolveFacingDirection(0.72, 0.7, 'up'), 'down');
+  assert.equal(resolveFacingDirection(-0.8, -0.5, 'up'), 'left');
+
+  // Distance-driven walkPhase advances by actualSpeed * dt * STRIDE_FREQ, not raw elapsed time
+  const loco = createFarmerLocomotionState('down');
+  let sawStep = false;
+  for (let i = 0; i < 40; i++) {
+    if (stepFarmerLocomotion(loco, 0, 1, 0, 0.016)) sawStep = true;
+  }
+  assert.equal(loco.walkPhase, 0, 'blocked/stationary movement must not advance walkPhase');
+  assert.equal(loco.moveBlend, 0, 'stationary farmer stays settled at moveBlend 0');
+  assert.equal(sawStep, false);
+
+  const speed = 180;
+  const dt = 0.02;
+  stepFarmerLocomotion(loco, 1, 0, speed, dt);
+  assert.equal(loco.facing, 'right');
+  assert.ok(Math.abs(loco.walkPhase - speed * dt * STRIDE_FREQ) < 1e-9);
+  assert.ok(loco.moveBlend > 0 && loco.moveBlend < 1);
+
+  // Moving multiple frames reaches full blend and emits footstep half-stride events
+  for (let i = 0; i < 20; i++) {
+    if (stepFarmerLocomotion(loco, 1, 0, speed, dt)) sawStep = true;
+  }
+  assert.equal(sawStep, true, 'crossing half-stride must trigger step event');
+  assert.ok(loco.moveBlend > 0.95);
+
+  // Stopping smoothly damps moveBlend back toward 0 without snapping and keeps facing
+  stepFarmerLocomotion(loco, 0, 0, 0, dt);
+  assert.equal(loco.facing, 'right');
+  assert.ok(loco.moveBlend > 0.4 && loco.moveBlend < 0.98);
+  for (let i = 0; i < 40; i++) {
+    stepFarmerLocomotion(loco, 0, 0, 0, 0.03);
+  }
+  assert.equal(loco.moveBlend, 0);
+  assert.equal(loco.facing, 'right');
+});
+
+test('16x16 sub-tile design grid constants lock exact world proportions and two-tier strokes', () => {
+  assert.equal(TILE_SIZE, 64);
+  assert.equal(DESIGN_GRID_SUBDIVISIONS, 16);
+  assert.equal(DESIGN_UNIT, 4);
+  assert.equal(du(1), 4);
+  assert.equal(du(16), 64);
+  assert.equal(STROKE_OUTER, 2);
+  assert.equal(STROKE_INNER, 1);
+  assert.equal(MIN_FEATURE_SIZE, 4);
+});
+
+test('Unified 10-slot hotbar, Tab row-cycling, swap/merge/split, lock-sort, tool protection, and v1->v2 migration', () => {
+  assert.equal(HOTBAR_SLOTS, 10);
+  assert.equal(BACKPACK_BASE_CAPACITY, 10);
+  assert.equal(BACKPACK_LARGE_CAPACITY, 20);
+  assert.equal(SAVE_SCHEMA_VERSION, 2);
+
+  // Input mapping covers 1..0 hotbar, Tab row cycle, and I/B journal toggle
+  assert.equal(mapKeyCodeToAction('Digit0'), 'SELECT_HOTBAR_10');
+  assert.equal(getHotbarIndexForAction('SELECT_HOTBAR_10'), 9);
+  assert.equal(mapKeyCodeToAction('Tab'), 'CYCLE_HOTBAR_ROW');
+  assert.equal(mapKeyCodeToAction('KeyI'), 'TOGGLE_BACKPACK');
+  assert.equal(mapKeyCodeToAction('KeyB'), 'TOGGLE_BACKPACK');
+
+  // Initial backpack has 5 core tools in slots 0..4 and starter seeds in slots 5..6
+  const initialSlots = createInitialBackpackSlots(BACKPACK_BASE_CAPACITY);
+  assert.equal(initialSlots.length, 10);
+  for (let i = 0; i < CORE_TOOL_ITEM_IDS.length; i++) {
+    assert.equal(initialSlots[i]?.itemId, CORE_TOOL_ITEM_IDS[i]);
+  }
+  assert.equal(initialSlots[5]?.itemId, 'arabica_seeds');
+  assert.equal(initialSlots[6]?.itemId, 'bourbon_seeds');
+
+  // Tab row-cycling stays on Row 0 with 10 slots, cycles 0 <-> 1 with 20 slots
+  let state = makeState({ backpackSlots: initialSlots });
+  const rowSingle = cycleHotbarRowState(state, 1);
+  assert.equal(rowSingle.changed, false);
+  assert.equal(rowSingle.nextState.activeHotbarRow, 0);
+  state = buyUpgradeState({ ...state, coins: 400 }, 'largeBackpack').nextState;
+  assert.equal(state.backpackCapacity, 20);
+  const rowTo2 = cycleHotbarRowState(state, 1);
+  assert.equal(rowTo2.changed, true);
+  assert.equal(rowTo2.nextState.activeHotbarRow, 1);
+  assert.equal(cycleHotbarRowState(rowTo2.nextState, 1).nextState.activeHotbarRow, 0);
+
+  // Equipping Hoe (col 1) tills meadow; equipping Arabica seeds (col 5) plants directly
+  state = { ...state, activeHotbarRow: 0, activeHotbarCol: 1 };
+  assert.equal(getEquippedSlot(state)?.itemId, 'tool_hoe');
+  state = executeEquippedSlotAt(state, 14, 8).nextState;
+  assert.equal(state.tiles[8][14].soil, 'dry');
+
+  state = { ...state, activeHotbarCol: 5 };
+  assert.equal(getEquippedSlot(state)?.itemId, 'arabica_seeds');
+  state = executeEquippedSlotAt(state, 14, 8).nextState;
+  assert.equal(state.tiles[8][14].cropStage, 0);
+  assert.equal(state.tiles[8][14].varietal, 'arabica');
+
+  // Swap, merge, split, and Row I lock-sort
+  const swapped = swapOrMergeSlots(state.backpackSlots, 0, 9);
+  assert.equal(swapped[9]?.itemId, 'tool_pickaxe');
+  assert.equal(swapped[0], null);
+
+  const withWood = addItemToSlots(swapped, 'wood', 10).slots;
+  const woodIdx = withWood.findIndex((s) => s?.itemId === 'wood');
+  assert.ok(woodIdx >= 0);
+  const splitRes = splitSlotStack(withWood, woodIdx);
+  assert.equal(splitRes.ok, true);
+  assert.equal(getSlotItemCount(splitRes.slots, 'wood'), 10);
+  assert.equal(splitRes.slots[woodIdx]?.qty, 5);
+
+  // Protect Row I (protectedPrefixCount = 10) keeps Row I slots untouched while sorting Row II
+  const lockedSorted = sortItemSlots(splitRes.slots, { protectedPrefixCount: 10 });
+  assert.equal(lockedSorted[9]?.itemId, 'tool_pickaxe');
+  assert.equal(lockedSorted[0]?.itemId, 'wood');
+  assert.equal(lockedSorted[0]?.qty, 5);
+
+  // Chest transfer rejects core tools by default
+  const emptyChest = Array.from({ length: CHEST_CAPACITY }, () => null);
+  const blockedToolMove = transferSlotItem(lockedSorted, emptyChest, 9);
+  assert.equal(blockedToolMove.moved, 0);
+
+  // Save v1 -> v2 lossless migration injects missing 5 core tools while preserving items
+  const legacyV1Save = {
+    schemaVersion: 1,
+    meta: { day: 3, timeMinutes: 600, mode: 'auto', savedAtIso: '2026-01-01T00:00:00.000Z' },
+    soundVolume: 0.7,
+    muted: false,
+    mapId: HILLSIDE_FARM_MAP.id,
+    day: 3,
+    season: 'spring',
+    seasonDay: 3,
+    timeMinutes: 600,
+    weather: 'sunny',
+    tomorrowWeather: 'sunny',
+    reputation: 4,
+    energy: 100,
+    coins: 350,
+    backpackCapacity: 12,
+    backpackSlots: [
+      { itemId: 'arabica_seeds', qty: 6 },
+      { itemId: 'wood', qty: 8 },
+      { itemId: 'stone', qty: 5 },
+      null, null, null, null, null, null, null, null, null,
+    ],
+    upgrades: state.inventory.upgrades,
+    activeToolIndex: 1,
+    activeSeedVarietal: 'arabica',
+    waterLevel: 80,
+    dryingRack: createEmptyDryingRack(),
+    placedObjects: [],
+    extraDryingRacks: {},
+    chests: {},
+    caffeinatedMinutesRemaining: 0,
+    orders: generateDailyOrders(3, 4),
+    tiles: createInitialTiles(HILLSIDE_FARM_MAP),
+  };
+  const migratedV2 = parseFarmSave(JSON.stringify(legacyV1Save));
+  assert.ok(migratedV2, 'v1 save must migrate cleanly to v2');
+  const migratedSlots = migratedV2.sim.backpackSlots ?? [];
+  for (const toolId of CORE_TOOL_ITEM_IDS) {
+    assert.equal(
+      getSlotItemCount(migratedSlots, toolId),
+      1,
+      `migrated v1 save must contain core tool ${toolId}`
+    );
+  }
+  assert.equal(getSlotItemCount(migratedSlots, 'arabica_seeds'), 6);
+  assert.equal(getSlotItemCount(migratedSlots, 'wood'), 8);
+  assert.equal(getSlotItemCount(migratedSlots, 'stone'), 5);
+});
+
 
 
 

@@ -1,5 +1,5 @@
 import { Application, Container, Graphics, Sprite, Text, TextStyle } from 'pixi.js';
-import { ITEM_REGISTRY } from '../data/items';
+import { ITEM_REGISTRY, getToolKindForItem, isSeedItem } from '../data/items';
 import {
   ACTIVE_MAP,
   FarmMapConfig,
@@ -22,25 +22,36 @@ import {
 } from './coords';
 import {
   InputAction,
+  getHotbarIndexForAction,
   getMoveVectorFromActions,
-  getToolIndexForAction,
   isMoveAction,
   mapKeyCodeToAction,
 } from './input';
 import { createSeededRng, hashSeed, RngFn } from './prng';
+import { FarmerRig } from './farmerRig';
 import {
   FacingDir,
+  FarmerLocomotionState,
   canPlaceObjectAt,
+  createFarmerLocomotionState,
   findPlacedObjectAt,
   findTilePath,
   getCopperWaterTargets,
+  getEquippedSlot,
   getFacedTile,
   isInBounds,
   isTileWalkable,
   isWithinInteractRange,
+  resolveFacingDirection,
   resolveMovement,
+  stepFarmerLocomotion,
 } from './simulation';
-import { SpriteRegistry, createSpriteRegistry, destroySpriteRegistry } from './spriteRegistry';
+import {
+  SpriteRegistry,
+  createSpriteRegistry,
+  destroySpriteRegistry,
+  getVariantTexture,
+} from './spriteRegistry';
 import { buildOrganicBackLayer } from './terrainRenderer';
 import {
   CAFFEINATED_SPEED_MULTIPLIER,
@@ -50,7 +61,6 @@ import {
   MIN_ZOOM,
   PALETTE,
   PlacedObject,
-  TOOLS,
   TileData,
 } from './worldConfig';
 
@@ -163,14 +173,19 @@ export class FarmStage {
   private lastPromptMsg = '';
 
   // Player state (strictly in World Space, decoupled from zoom & DPR)
-  private farmerSprite!: Sprite;
+  private farmerRig!: FarmerRig;
   private farmerShadow!: Sprite;
   private playerX = tileCenterToWorld(this.landmarks.spawnTile.tx, this.landmarks.spawnTile.ty).x;
   private playerY =
     tileCenterToWorld(this.landmarks.spawnTile.tx, this.landmarks.spawnTile.ty).y + 12;
-  private facing: FacingDir = 'down';
+  private locomotion: FarmerLocomotionState = createFarmerLocomotionState('down');
+  private get facing(): FacingDir {
+    return this.locomotion.facing;
+  }
+  private set facing(dir: FacingDir) {
+    this.locomotion.facing = dir;
+  }
   private flipX: 1 | -1 = 1;
-  private walkDist = 0;
   private squashX = 1;
   private squashY = 1;
   private toolAnimTimer = 0;
@@ -530,7 +545,7 @@ export class FarmStage {
           this.entityLayer.addChild(trunk);
           this.staticEntitySprites.push(trunk);
 
-          const canopy = new Sprite(this.registry.pine_tree_canopy);
+          const canopy = new Sprite(getVariantTexture(this.registry, 'pine_tree_canopy', tx, ty, 29));
           canopy.anchor.set(0.5, 1.0);
           canopy.scale.set(sx, sy);
           canopy.position.set(px, py);
@@ -563,7 +578,7 @@ export class FarmStage {
           this.entityLayer.addChild(trunk);
           this.staticEntitySprites.push(trunk);
 
-          const canopy = new Sprite(this.registry.canopy_tree_canopy);
+          const canopy = new Sprite(getVariantTexture(this.registry, 'canopy_tree_canopy', tx, ty, 37));
           canopy.anchor.set(0.5, 1.0);
           canopy.scale.set(sx, sy);
           canopy.position.set(px, py);
@@ -586,7 +601,7 @@ export class FarmStage {
             this.createContactShadow(px, py - 6, 19 * v.scaleFactor, 6.5 * v.scaleFactor)
           );
 
-          const s = new Sprite(this.registry.bush);
+          const s = new Sprite(getVariantTexture(this.registry, 'bush', tx, ty, 43));
           s.anchor.set(0.5, 1.0);
           s.scale.set(
             WORLD_SPRITE_SCALE * v.scaleFactor * v.flipX,
@@ -650,15 +665,21 @@ export class FarmStage {
   }
 
   private initFarmer(): void {
-    // Tightened contact shadow in terrainLayer follows Farmer every frame
+    // Tightened contact shadow in terrainLayer follows Farmer ground position (never floats)
     this.farmerShadow = this.createContactShadow(this.playerX, this.playerY - 1, 16, 5.5);
 
-    this.farmerSprite = new Sprite(this.registry.farmer_idle);
-    this.farmerSprite.anchor.set(0.5, 1.0);
-    this.farmerSprite.scale.set(WORLD_SPRITE_SCALE);
-    this.farmerSprite.position.set(this.playerX, this.playerY);
-    this.farmerSprite.zIndex = computeSortZIndex(this.playerY, 0);
-    this.entityLayer.addChild(this.farmerSprite);
+    this.farmerRig = new FarmerRig(this.registry, this.farmerShadow);
+    this.farmerRig.update(
+      this.playerX,
+      this.playerY,
+      this.locomotion,
+      this.flipX,
+      this.squashX,
+      this.squashY,
+      this.toolAnimType,
+      false
+    );
+    this.entityLayer.addChild(this.farmerRig.root);
   }
 
   private initPools(): void {
@@ -720,10 +741,16 @@ export class FarmStage {
         const tile = tiles[ty][tx];
         const key = `${tx},${ty}`;
 
-        // 1. Flat tilled soil sprites in terrainLayer (2x HiDPI scaled to 0.5)
+        // 1. Flat tilled soil sprites in terrainLayer (3 deterministic variants, 2x HiDPI scaled to 0.5)
         if (tile.soil !== 'none') {
           activeSoilKeys.add(key);
-          const tex = tile.soil === 'wet' ? this.registry.soil_wet : this.registry.soil_dry;
+          const tex = getVariantTexture(
+            this.registry,
+            tile.soil === 'wet' ? 'soil_wet' : 'soil_dry',
+            tx,
+            ty,
+            13
+          );
           let sprite = this.soilSprites.get(key);
           if (!sprite) {
             sprite = new Sprite(tex);
@@ -737,15 +764,20 @@ export class FarmStage {
           }
         }
 
-        // 2. Coffee crop sprites in entityLayer with deterministic tile-hash flip & ±6% scale
+        // 2. Coffee crop sprites in entityLayer with 3 deterministic foliage/berry variants & ±6% scale
         if (tile.cropStage !== null) {
           activeCropKeys.add(key);
-          const tex =
+          const cropBaseKey =
             tile.cropStage === 3 && tile.varietal === 'geisha'
-              ? this.registry.crop_geisha_stage_3
+              ? 'crop_geisha_stage_3'
               : tile.cropStage === 3 && tile.varietal === 'bourbon'
-                ? this.registry.crop_bourbon_stage_3
-                : this.registry[`crop_stage_${tile.cropStage}` as const];
+                ? 'crop_bourbon_stage_3'
+                : (`crop_stage_${tile.cropStage}` as
+                    | 'crop_stage_0'
+                    | 'crop_stage_1'
+                    | 'crop_stage_2'
+                    | 'crop_stage_3');
+          const tex = getVariantTexture(this.registry, cropBaseKey, tx, ty, 23);
           const v = getTileVariation(tx, ty, { allowFlip: true, scaleSpread: 0.06, salt: 41 });
           const px = (tx + 0.5) * TILE_SIZE;
           const py = (ty + 1) * TILE_SIZE - 8;
@@ -800,10 +832,10 @@ export class FarmStage {
           }
         }
 
-        // 3. Clearable clutter sprites in entityLayer with deterministic tile-hash flip & ±7% scale
+        // 3. Clearable clutter sprites in entityLayer with 3 deterministic variants, flip & ±7% scale
         if (tile.clutter !== 'none') {
           activeClutterKeys.add(key);
-          const tex = this.registry[tile.clutter];
+          const tex = getVariantTexture(this.registry, tile.clutter, tx, ty, 31);
           const v = getTileVariation(tx, ty, { allowFlip: true, scaleSpread: 0.07, salt: 53 });
           const px = (tx + 0.5) * TILE_SIZE;
           const py = (ty + 1) * TILE_SIZE - 6;
@@ -885,7 +917,7 @@ export class FarmStage {
       if (obj.kind === 'stone_path') {
         activePathIds.add(obj.id);
         if (!this.placedPathSprites.has(obj.id)) {
-          const s = new Sprite(this.registry.stone_path);
+          const s = new Sprite(getVariantTexture(this.registry, 'stone_path', obj.tx, obj.ty, 59));
           s.anchor.set(0.5, 0.5);
           s.scale.set(WORLD_SPRITE_SCALE);
           s.position.set((obj.tx + 0.5) * TILE_SIZE, (obj.ty + 0.5) * TILE_SIZE);
@@ -1296,12 +1328,10 @@ export class FarmStage {
     const target = tileCenterToWorld(tx, ty);
     const dx = target.x - this.playerX;
     const dy = target.y - this.playerY;
-    if (Math.abs(dx) >= Math.abs(dy)) {
-      this.facing = dx >= 0 ? 'right' : 'left';
-      this.flipX = dx >= 0 ? 1 : -1;
-    } else {
-      this.facing = dy >= 0 ? 'down' : 'up';
-    }
+    const nextFacing = resolveFacingDirection(dx, dy, this.locomotion.facing);
+    this.locomotion.facing = nextFacing;
+    if (nextFacing === 'right') this.flipX = 1;
+    else if (nextFacing === 'left') this.flipX = -1;
   }
 
   private isAnyModalOpen(): boolean {
@@ -1332,11 +1362,11 @@ export class FarmStage {
     const { tx, ty } = getFacedTile(this.playerX, this.playerY - 12, this.facing);
     if (!isInBounds(tx, ty, store.tiles)) return;
 
-    const res = store.useToolAt(tx, ty, this.facing);
+    const res = store.useToolAt(tx, ty, this.facing, playerTile);
     if (res.kind === 'noop') {
       const under = worldToTile(this.playerX, this.playerY - 12);
       if (under.tx !== tx || under.ty !== ty) {
-        store.useToolAt(under.tx, under.ty, this.facing);
+        store.useToolAt(under.tx, under.ty, this.facing, playerTile);
       }
     }
   }
@@ -1369,7 +1399,11 @@ export class FarmStage {
     const targetFlags = getTileFlags(this.map, targetTx, targetTy);
     const placedTarget = findPlacedObjectAt(store.placedObjects, targetTx, targetTy);
 
-    const activeTool = TOOLS[store.activeToolIndex];
+    const equippedSlot = getEquippedSlot(store);
+    const equippedItemId = equippedSlot?.itemId ?? null;
+    const equippedTool = getToolKindForItem(equippedItemId);
+    const equippedSeed = equippedItemId !== null && isSeedItem(equippedItemId);
+
     const isInteractiveTarget =
       targetTile.prop === 'cabin_door' ||
       targetTile.prop === 'roaster' ||
@@ -1378,20 +1412,18 @@ export class FarmStage {
       targetFlags.warpToCity ||
       (placedTarget !== null &&
         (placedTarget.kind === 'storage_chest' || placedTarget.kind === 'extra_drying_rack')) ||
-      (activeTool.id === 'pickaxe' && targetTile.clutter === 'boulder') ||
-      (activeTool.id === 'shears' &&
+      (equippedTool === 'pickaxe' && targetTile.clutter === 'boulder') ||
+      (equippedTool === 'shears' &&
         (targetTile.clutter === 'weed' || targetTile.clutter === 'log')) ||
-      (activeTool.id === 'hoe' &&
+      (equippedTool === 'hoe' &&
         targetFlags.diggable &&
         targetTile.soil === 'none' &&
         targetTile.clutter === 'none' &&
         !placedTarget) ||
-      (activeTool.id === 'watering_can' &&
+      (equippedTool === 'watering_can' &&
         (targetTile.soil !== 'none' || targetFlags.waterRefill)) ||
-      (activeTool.id === 'harvest_basket' && targetTile.cropStage === 3) ||
-      (activeTool.id === 'arabica_seeds' &&
-        targetTile.soil !== 'none' &&
-        targetTile.cropStage === null);
+      (equippedTool === 'harvest_basket' && targetTile.cropStage === 3) ||
+      (equippedSeed && targetTile.soil !== 'none' && targetTile.cropStage === null);
 
     if (
       isInteractiveTarget &&
@@ -1400,7 +1432,7 @@ export class FarmStage {
       this.clickPath = [];
       this.pendingInteraction = null;
       this.faceTowardTile(targetTx, targetTy);
-      store.useToolAt(targetTx, targetTy, this.facing);
+      store.useToolAt(targetTx, targetTy, this.facing, playerTile);
       return;
     }
 
@@ -1425,7 +1457,7 @@ export class FarmStage {
       isWithinInteractRange(playerTile.tx, playerTile.ty, targetTx, targetTy)
     ) {
       this.faceTowardTile(targetTx, targetTy);
-      store.useToolAt(targetTx, targetTy, this.facing);
+      store.useToolAt(targetTx, targetTy, this.facing, playerTile);
     }
   }
 
@@ -1509,9 +1541,15 @@ export class FarmStage {
 
     if (store.gamePhase !== 'playing') return;
 
-    const toolIndex = getToolIndexForAction(action);
-    if (toolIndex !== null) {
-      store.selectTool(toolIndex);
+    if (action === 'CYCLE_HOTBAR_ROW') {
+      e.preventDefault();
+      store.cycleHotbarRow(e.shiftKey ? -1 : 1);
+      return;
+    }
+
+    const hotbarCol = getHotbarIndexForAction(action);
+    if (hotbarCol !== null) {
+      store.selectHotbarCol(hotbarCol);
       return;
     }
 
@@ -1778,8 +1816,9 @@ export class FarmStage {
 
     const faced = getFacedTile(this.playerX, this.playerY - 12, this.facing);
     if (isInBounds(faced.tx, faced.ty, store.tiles)) {
+      const equippedSlot = getEquippedSlot(store);
       const isCopperWater =
-        store.activeToolIndex === 2 &&
+        getToolKindForItem(equippedSlot?.itemId) === 'watering_can' &&
         store.inventory.upgrades.copperWateringCan &&
         store.tiles[faced.ty][faced.tx].soil !== 'none';
 
@@ -2029,18 +2068,15 @@ export class FarmStage {
     }
 
     let movedDist = 0;
+    let intentVx = 0;
+    let intentVy = 0;
 
     if (vx !== 0 || vy !== 0) {
       const len = Math.hypot(vx, vy);
-      const dx = (vx / len) * moveSpeed * dt;
-      const dy = (vy / len) * moveSpeed * dt;
-
-      if (Math.abs(vx) >= Math.abs(vy)) {
-        this.facing = vx > 0 ? 'right' : 'left';
-        this.flipX = vx > 0 ? 1 : -1;
-      } else {
-        this.facing = vy > 0 ? 'down' : 'up';
-      }
+      intentVx = vx / len;
+      intentVy = vy / len;
+      const dx = intentVx * moveSpeed * dt;
+      const dy = intentVy * moveSpeed * dt;
 
       const footOriginY = this.playerY - 12;
       const resolved = resolveMovement(
@@ -2065,6 +2101,10 @@ export class FarmStage {
       const dist = Math.hypot(dx, dy);
 
       if (dist <= moveSpeed * dt + 2) {
+        if (dist > 0.01) {
+          intentVx = dx / dist;
+          intentVy = dy / dist;
+        }
         this.playerX = target.x;
         this.playerY = targetFootY;
         movedDist = dist;
@@ -2074,17 +2114,14 @@ export class FarmStage {
           const { tx, ty } = this.pendingInteraction;
           this.pendingInteraction = null;
           this.faceTowardTile(tx, ty);
-          store.useToolAt(tx, ty, this.facing);
+          const pTile = worldToTile(this.playerX, this.playerY - 12);
+          store.useToolAt(tx, ty, this.facing, pTile);
         }
       } else {
-        const stepX = (dx / dist) * moveSpeed * dt;
-        const stepY = (dy / dist) * moveSpeed * dt;
-        if (Math.abs(dx) >= Math.abs(dy)) {
-          this.facing = dx > 0 ? 'right' : 'left';
-          this.flipX = dx > 0 ? 1 : -1;
-        } else {
-          this.facing = dy > 0 ? 'down' : 'up';
-        }
+        intentVx = dx / dist;
+        intentVy = dy / dist;
+        const stepX = intentVx * moveSpeed * dt;
+        const stepY = intentVy * moveSpeed * dt;
         const footOriginY = this.playerY - 12;
         const resolved = resolveMovement(
           store.tiles,
@@ -2102,9 +2139,14 @@ export class FarmStage {
       }
     }
 
+    // Advance headless facing (with hysteresis), distance-driven walkPhase & damped moveBlend
+    const actualSpeed = dt > 0 ? movedDist / dt : 0;
+    const stepped = stepFarmerLocomotion(this.locomotion, intentVx, intentVy, actualSpeed, dt);
+    if (this.locomotion.facing === 'right') this.flipX = 1;
+    else if (this.locomotion.facing === 'left') this.flipX = -1;
+
     if (movedDist > 0.2) {
-      this.walkDist += movedDist;
-      if (Math.floor(this.walkDist / 44) !== Math.floor((this.walkDist - movedDist) / 44)) {
+      if (stepped) {
         audioEngine.playStep();
       }
       if (isCaffeinated) {
@@ -2126,33 +2168,16 @@ export class FarmStage {
     this.squashX += (1 - this.squashX) * damp;
     this.squashY += (1 - this.squashY) * damp;
 
-    if (this.toolAnimTimer > 0 && this.toolAnimType === 'water') {
-      this.farmerSprite.texture = this.registry.farmer_water;
-    } else if (this.toolAnimTimer > 0 && this.toolAnimType === 'hoe') {
-      this.farmerSprite.texture = this.registry.farmer_hoe;
-    } else if (movedDist > 0.35) {
-      const stepFrame = Math.floor(this.walkDist / 26) % 2;
-      this.farmerSprite.texture =
-        stepFrame === 0 ? this.registry.farmer_walk : this.registry.farmer_walk_alt;
-    } else {
-      this.farmerSprite.texture = this.registry.farmer_idle;
-    }
-
-    const walkBob = movedDist > 0.35 ? Math.abs(Math.sin(this.walkDist * 0.11)) * 4 : 0;
-    this.farmerSprite.position.set(this.playerX, this.playerY - walkBob);
-    this.farmerSprite.scale.set(
-      this.squashX * this.flipX * WORLD_SPRITE_SCALE,
-      this.squashY * WORLD_SPRITE_SCALE
-    );
-    // Strict World-Space Y-axis sorting
-    this.farmerSprite.zIndex = computeSortZIndex(this.playerY, 0);
-
-    // Sync tightened contact shadow in terrainLayer directly under boots
-    this.farmerShadow.position.set(this.playerX, this.playerY - 1);
-    const shadowScaleMod = 1 - walkBob * 0.025;
-    this.farmerShadow.scale.set(
-      (16 / 56) * shadowScaleMod * WORLD_SPRITE_SCALE,
-      (5.5 / 22) * shadowScaleMod * WORLD_SPRITE_SCALE
+    // Update multi-part rig (zero allocations; pins & pulses contact shadow externally)
+    this.farmerRig.update(
+      this.playerX,
+      this.playerY,
+      this.locomotion,
+      this.flipX,
+      this.squashX,
+      this.squashY,
+      this.toolAnimType,
+      this.toolAnimTimer > 0
     );
   }
 

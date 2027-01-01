@@ -9,6 +9,26 @@ import { createStateRng, RngFn } from './prng';
 
 export { TILE_SIZE };
 
+/**
+ * 16×16 Sub-Tile Logical Design Grid mapped onto TILE_SIZE = 64.
+ * Vector recipes author dimensions, joints, rims, and offsets via du(cells)
+ * while baking remains smooth 2× HiDPI (128×128 px per tile, displayed at 0.5).
+ */
+export const DESIGN_GRID_SUBDIVISIONS = 16;
+export const DESIGN_UNIT = TILE_SIZE / DESIGN_GRID_SUBDIVISIONS; // 4 world units per design cell
+
+/** Converts logical 0..16 design-grid cells into world units. */
+export function du(cells: number): number {
+  return cells * DESIGN_UNIT;
+}
+
+/** Tier 1 outer silhouette ink weight: 2 world units (4 px at 2× HiDPI). */
+export const STROKE_OUTER = du(0.5);
+/** Tier 2 tinted interior detail weight: 1 world unit (2 px at 2× HiDPI). */
+export const STROKE_INNER = du(0.25);
+/** Smallest standalone visual feature allowed in standard world props: 4 world units. */
+export const MIN_FEATURE_SIZE = du(1);
+
 export const DEFAULT_MAP: FarmMapConfig = ACTIVE_MAP;
 export const GRID_COLS = DEFAULT_MAP.cols;
 export const GRID_ROWS = DEFAULT_MAP.rows;
@@ -56,8 +76,9 @@ export const REPUTATION_TIER_3_MIN = 40;
 export const REPUTATION_GAIN_STANDARD = 1;
 export const REPUTATION_GAIN_SPECIALTY = 2;
 
-export const BACKPACK_BASE_CAPACITY = 12;
-export const BACKPACK_LARGE_CAPACITY = 24;
+export const HOTBAR_SLOTS = 10;
+export const BACKPACK_BASE_CAPACITY = 10;
+export const BACKPACK_LARGE_CAPACITY = 20;
 export const CHEST_CAPACITY = 16;
 
 export const BREW_ENERGY_RESTORE = 45;

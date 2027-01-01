@@ -1,6 +1,46 @@
 import { Container, Graphics, Rectangle, Renderer, Texture } from 'pixi.js';
-import { HIDPI_SPRITE_SCALE } from './coords';
-import { PALETTE } from './worldConfig';
+import { HIDPI_SPRITE_SCALE, tileHash } from './coords';
+import {
+  bakeBoulder,
+  bakeBush,
+  bakeCabinBase,
+  bakeCabinRoof,
+  bakeCanopyTreeCanopy,
+  bakeCoveredShedRoof,
+  bakeCropStage,
+  bakeFallenLog,
+  bakePineTreeCanopy,
+  bakeRoaster,
+  bakeSoilTile,
+  bakeStonePath,
+  bakeStorageChest,
+  bakeTerraceWall,
+  bakeWeed,
+} from './craftedSprites';
+import {
+  SurfaceWashLibrary,
+  createSurfaceWashLibrary,
+  destroySurfaceWashLibrary,
+} from './proceduralCraft';
+import { PALETTE, STROKE_INNER, STROKE_OUTER } from './worldConfig';
+
+export type VariantSpriteBase =
+  | 'soil_dry'
+  | 'soil_wet'
+  | 'boulder'
+  | 'weed'
+  | 'log'
+  | 'bush'
+  | 'stone_path'
+  | 'terrace_wall'
+  | 'crop_stage_0'
+  | 'crop_stage_1'
+  | 'crop_stage_2'
+  | 'crop_stage_3'
+  | 'crop_bourbon_stage_3'
+  | 'crop_geisha_stage_3'
+  | 'pine_tree_canopy'
+  | 'canopy_tree_canopy';
 
 export type SpriteKey =
   | 'farmer_idle'
@@ -8,17 +48,63 @@ export type SpriteKey =
   | 'farmer_walk_alt'
   | 'farmer_water'
   | 'farmer_hoe'
+  | 'farmer_part_boot_front'
+  | 'farmer_part_boot_side'
+  | 'farmer_part_arm_front'
+  | 'farmer_part_arm_side'
+  | 'farmer_part_torso_down'
+  | 'farmer_part_torso_up'
+  | 'farmer_part_torso_side'
+  | 'farmer_part_head_down'
+  | 'farmer_part_head_up'
+  | 'farmer_part_head_side'
+  | 'farmer_part_hat_down'
+  | 'farmer_part_hat_up'
+  | 'farmer_part_hat_side'
   | 'soil_dry'
+  | 'soil_dry_0'
+  | 'soil_dry_1'
+  | 'soil_dry_2'
   | 'soil_wet'
+  | 'soil_wet_0'
+  | 'soil_wet_1'
+  | 'soil_wet_2'
   | 'crop_stage_0'
+  | 'crop_stage_0_0'
+  | 'crop_stage_0_1'
+  | 'crop_stage_0_2'
   | 'crop_stage_1'
+  | 'crop_stage_1_0'
+  | 'crop_stage_1_1'
+  | 'crop_stage_1_2'
   | 'crop_stage_2'
+  | 'crop_stage_2_0'
+  | 'crop_stage_2_1'
+  | 'crop_stage_2_2'
   | 'crop_stage_3'
+  | 'crop_stage_3_0'
+  | 'crop_stage_3_1'
+  | 'crop_stage_3_2'
   | 'crop_bourbon_stage_3'
+  | 'crop_bourbon_stage_3_0'
+  | 'crop_bourbon_stage_3_1'
+  | 'crop_bourbon_stage_3_2'
   | 'crop_geisha_stage_3'
+  | 'crop_geisha_stage_3_0'
+  | 'crop_geisha_stage_3_1'
+  | 'crop_geisha_stage_3_2'
   | 'boulder'
+  | 'boulder_0'
+  | 'boulder_1'
+  | 'boulder_2'
   | 'weed'
+  | 'weed_0'
+  | 'weed_1'
+  | 'weed_2'
   | 'log'
+  | 'log_0'
+  | 'log_1'
+  | 'log_2'
   | 'cabin'
   | 'cabin_base'
   | 'cabin_roof'
@@ -52,15 +138,27 @@ export type SpriteKey =
   | 'pine_tree'
   | 'pine_tree_trunk'
   | 'pine_tree_canopy'
+  | 'pine_tree_canopy_0'
+  | 'pine_tree_canopy_1'
+  | 'pine_tree_canopy_2'
   | 'canopy_tree'
   | 'canopy_tree_trunk'
   | 'canopy_tree_canopy'
+  | 'canopy_tree_canopy_0'
+  | 'canopy_tree_canopy_1'
+  | 'canopy_tree_canopy_2'
   | 'bush'
+  | 'bush_0'
+  | 'bush_1'
+  | 'bush_2'
   | 'shadow_ellipse'
   | 'glow_warm'
   | 'paper_grain'
   | 'storage_chest'
   | 'stone_path'
+  | 'stone_path_0'
+  | 'stone_path_1'
+  | 'stone_path_2'
   | 'particle_water'
   | 'particle_dirt'
   | 'particle_sparkle'
@@ -70,6 +168,24 @@ export type SpriteKey =
 
 export type SpriteRegistry = Record<SpriteKey, Texture>;
 
+const REGISTRY_WASH_LIBS = new WeakMap<SpriteRegistry, SurfaceWashLibrary>();
+
+/**
+ * Selects one of 3 deterministic baked prop variants from (tx, ty) tile coordinates
+ * with zero per-tile state bloat.
+ */
+export function getVariantTexture(
+  registry: SpriteRegistry,
+  baseKey: VariantSpriteBase,
+  tx: number,
+  ty: number,
+  salt = 17
+): Texture {
+  const idx = tileHash(tx, ty, salt) % 3;
+  const variantKey = `${baseKey}_${idx}` as SpriteKey;
+  return registry[variantKey] ?? registry[baseKey];
+}
+
 const INK = PALETTE.espressoInk;
 
 /**
@@ -77,7 +193,7 @@ const INK = PALETTE.espressoInk;
  * Bold dark espresso-brown (#2B1B17) strictly on outer entity boundaries
  * so characters, crops, buildings, and interactive props pop cleanly off the meadow.
  */
-const tier1Stroke = (width = 2.4) => ({
+const tier1Stroke = (width = STROKE_OUTER * 1.15) => ({
   width,
   color: INK,
   join: 'round' as const,
@@ -89,7 +205,7 @@ const tier1Stroke = (width = 2.4) => ({
  * Half-weight stroke colored as a darker shade of its own local fill (never #2B1B17)
  * so bricks, wood slats, roof shingles, and clothing seams recede harmoniously.
  */
-const tier2Stroke = (color: number, width = 1.2) => ({
+const tier2Stroke = (color: number, width = STROKE_INNER * 1.15) => ({
   width,
   color,
   join: 'round' as const,
@@ -455,6 +571,241 @@ function drawFarmer(
     );
     g.circle(cx - 1, oy + 59, 4.2).fill(0xfce0c5).stroke(tier1Stroke(2));
     g.circle(cx + 12, oy + 64, 4.2).fill(0xfce0c5).stroke(tier1Stroke(2));
+  }
+}
+
+// ── Multi-Part Directional Farmer Rig Textures (2x HiDPI, Two-Tier Strokes) ──
+
+function drawFarmerBootPart(g: Graphics, view: 'front' | 'side'): void {
+  if (view === 'front') {
+    // Logical 20x18, ground baseline y = 16
+    g.roundRect(4, 3, 12, 13, 5).fill(0x6e4730).stroke(tier1Stroke(2.2));
+    g.moveTo(6, 12.2).lineTo(14, 12.2).stroke(tier2Stroke(0x472c1c, 1.1));
+    g.moveTo(7, 6.2).quadraticCurveTo(9, 4.8, 12, 5.2).stroke({ width: 1.4, color: 0x9c6e4e, alpha: 0.75, cap: 'round' });
+    return;
+  }
+  // Logical 22x18, profile boot facing right, ground baseline y = 16
+  g.moveTo(5, 3)
+    .lineTo(13, 3)
+    .lineTo(13, 7.5)
+    .quadraticCurveTo(19, 8.2, 19, 13)
+    .quadraticCurveTo(19, 16, 15.5, 16)
+    .lineTo(5.5, 16)
+    .quadraticCurveTo(3.5, 16, 3.5, 13)
+    .lineTo(3.5, 5.5)
+    .quadraticCurveTo(3.5, 3, 5, 3)
+    .closePath()
+    .fill(0x6e4730)
+    .stroke(tier1Stroke(2.2));
+  // Subtle heel/sole seam (Tier 2)
+  g.moveTo(5.5, 12.6).lineTo(17.2, 12.6).stroke(tier2Stroke(0x472c1c, 1.1));
+  g.moveTo(11, 7.2).quadraticCurveTo(13.8, 7.8, 15.4, 9.6).stroke(tier2Stroke(0x472c1c, 1.0));
+  g.moveTo(6, 5.5).lineTo(10.5, 5.5).stroke({ width: 1.3, color: 0x9c6e4e, alpha: 0.7, cap: 'round' });
+}
+
+function drawFarmerArmPart(g: Graphics, view: 'front' | 'side'): void {
+  // Logical 16x26, shoulder pivot near (8, 6)
+  if (view === 'front') {
+    g.roundRect(3, 2, 10, 17, 5).fill(0xf7ead3).stroke(tier1Stroke(2.2));
+    g.moveTo(4.5, 15).lineTo(11.5, 15).stroke(tier2Stroke(0xc8b391, 1.05));
+    g.circle(8, 20.5, 4.1).fill(0xfce0c5).stroke(tier1Stroke(2.0));
+    return;
+  }
+  // Side sleeve angled softly downward-right
+  g.roundRect(3.2, 2, 9.6, 17, 4.8).fill(0xf7ead3).stroke(tier1Stroke(2.2));
+  g.moveTo(4.6, 15).lineTo(11.4, 15).stroke(tier2Stroke(0xc8b391, 1.05));
+  g.circle(8.2, 20.5, 4.0).fill(0xfce0c5).stroke(tier1Stroke(2.0));
+}
+
+function drawFarmerTorsoPart(g: Graphics, view: 'down' | 'up' | 'side'): void {
+  // Logical 48x38, cx = 24, bottom hem sits near y = 34
+  const cx = 24;
+  if (view === 'down') {
+    // Flowing brown hair peeking softly behind shoulders
+    g.roundRect(cx - 20, 0, 40, 22, 11).fill(0x5c3a29).stroke(tier1Stroke(2.3));
+    // Cream pants peek under apron hem
+    g.rect(cx - 10, 29, 20, 6).fill(0xf3e4ca).stroke(tier2Stroke(0xbda98a, 1.1));
+    // Sweater base
+    g.roundRect(cx - 15, 7, 30, 23, 8).fill(0xf7ead3).stroke(tier1Stroke(2.3));
+    // Terracotta apron body
+    g.roundRect(cx - 14, 12, 28, 21, 6).fill(PALETTE.terracotta).stroke(tier1Stroke(2.3));
+    g.roundRect(cx - 12, 26, 24, 5, 3).fill(PALETTE.terracottaDark);
+    g.rect(cx + 8, 14, 4, 15).fill({ color: PALETTE.terracottaDark, alpha: 0.42 });
+    // Tier 2 straps, buttons & stitched pocket
+    g.rect(cx - 10, 7, 4.5, 9).fill(PALETTE.terracotta).stroke(tier2Stroke(0x883015, 1.2));
+    g.rect(cx + 5.5, 7, 4.5, 9).fill(PALETTE.terracotta).stroke(tier2Stroke(0x883015, 1.2));
+    g.circle(cx - 7.8, 14, 1.2).fill(0x7c2b12);
+    g.circle(cx + 7.8, 14, 1.2).fill(0x7c2b12);
+    g.roundRect(cx - 7, 19, 14, 9, 4).fill(0xd05b36).stroke(tier2Stroke(0x883015, 1.1));
+    g.moveTo(cx, 20).lineTo(cx, 27).stroke(tier2Stroke(0x9b3a1b, 0.9));
+    return;
+  }
+
+  if (view === 'up') {
+    // Cream pants peek
+    g.rect(cx - 10, 29, 20, 6).fill(0xf3e4ca).stroke(tier2Stroke(0xbda98a, 1.1));
+    // Back of cream sweater
+    g.roundRect(cx - 15, 7, 30, 23, 8).fill(0xf7ead3).stroke(tier1Stroke(2.3));
+    // Terracotta apron back skirt & cross straps
+    g.roundRect(cx - 14, 16, 28, 17, 6).fill(PALETTE.terracotta).stroke(tier1Stroke(2.3));
+    g.roundRect(cx - 12, 26, 24, 5, 3).fill(PALETTE.terracottaDark);
+    g.moveTo(cx - 8, 8).lineTo(cx + 7, 20).stroke(tier2Stroke(0x883015, 3.2));
+    g.moveTo(cx + 8, 8).lineTo(cx - 7, 20).stroke(tier2Stroke(0x883015, 3.2));
+    // Tied waist bow detail (Tier 2)
+    g.roundRect(cx - 5, 18, 10, 4, 2).fill(0xc4512d).stroke(tier2Stroke(0x883015, 1.0));
+    // Cozy canvas seed-satchel backpack on back
+    g.roundRect(cx - 11.5, 9, 23, 18, 6).fill(0xb98c58).stroke(tier1Stroke(2.2));
+    g.roundRect(cx - 10.5, 9, 21, 9, 5).fill(0x9e6e3e).stroke(tier2Stroke(0x6e4722, 1.15));
+    // Stitched leather flap straps & brass buckle
+    g.rect(cx - 6.5, 12, 3, 11).fill(0x6e4730).stroke(tier2Stroke(0x4a2c1a, 0.9));
+    g.rect(cx + 3.5, 12, 3, 11).fill(0x6e4730).stroke(tier2Stroke(0x4a2c1a, 0.9));
+    g.roundRect(cx - 2.2, 16.5, 4.4, 3.6, 1).fill(0xe8b931).stroke(tier2Stroke(0x8a6412, 0.85));
+    return;
+  }
+
+  // Side profile facing right
+  // Flowing brown hair sweeping behind back-left shoulder
+  g.roundRect(cx - 18, 1, 22, 20, 9).fill(0x5c3a29).stroke(tier1Stroke(2.2));
+  // Compact backpack resting on left (back) side
+  g.roundRect(cx - 18.5, 10, 12, 17, 5).fill(0xb98c58).stroke(tier1Stroke(2.2));
+  g.roundRect(cx - 18, 10, 11, 7.5, 4).fill(0x9e6e3e).stroke(tier2Stroke(0x6e4722, 1.05));
+  g.rect(cx - 14.2, 14.5, 3, 6).fill(0x6e4730).stroke(tier2Stroke(0x4a2c1a, 0.85));
+  // Cream pants peek
+  g.rect(cx - 8, 29, 17, 6).fill(0xf3e4ca).stroke(tier2Stroke(0xbda98a, 1.1));
+  // Side sweater body
+  g.roundRect(cx - 11, 7, 23, 23, 8).fill(0xf7ead3).stroke(tier1Stroke(2.3));
+  // Terracotta apron wrapping right (front) side
+  g.roundRect(cx - 3, 12, 16, 21, 5.5).fill(PALETTE.terracotta).stroke(tier1Stroke(2.3));
+  g.roundRect(cx - 2, 26, 14, 5, 2.5).fill(PALETTE.terracottaDark);
+  // Side apron strap & tie (Tier 2)
+  g.rect(cx + 2, 7, 4.5, 8.5).fill(PALETTE.terracotta).stroke(tier2Stroke(0x883015, 1.15));
+  g.moveTo(cx - 10, 19).lineTo(cx + 1, 19).stroke(tier2Stroke(0x883015, 2.0));
+  g.circle(cx + 4.2, 14.2, 1.15).fill(0x7c2b12);
+  g.roundRect(cx + 3, 19, 8.5, 7.5, 3).fill(0xd05b36).stroke(tier2Stroke(0x883015, 1.0));
+}
+
+function drawFarmerHeadPart(g: Graphics, view: 'down' | 'up' | 'side'): void {
+  // Logical 44x34, cx = 22, chin sits cleanly near y = 30
+  const cx = 22;
+  const cy = 18;
+
+  if (view === 'down') {
+    g.circle(cx - 16, cy + 4, 3.8).fill(0xfce0c5).stroke(tier1Stroke(2.1));
+    g.circle(cx + 16, cy + 4, 3.8).fill(0xfce0c5).stroke(tier1Stroke(2.1));
+    g.roundRect(cx - 15.5, cy - 11, 31, 24, 11).fill(0xfce0c5).stroke(tier1Stroke(2.4));
+    g.ellipse(cx - 9.5, cy + 6.5, 3.8, 2.4).fill({ color: 0xef9c8c, alpha: 0.78 });
+    g.ellipse(cx + 9.5, cy + 6.5, 3.8, 2.4).fill({ color: 0xef9c8c, alpha: 0.78 });
+    g.ellipse(cx - 6.2, cy + 2.5, 2.1, 2.8).fill(INK);
+    g.ellipse(cx + 6.2, cy + 2.5, 2.1, 2.8).fill(INK);
+    g.circle(cx - 6.8, cy + 1.4, 0.75).fill(0xffffff);
+    g.circle(cx + 5.6, cy + 1.4, 0.75).fill(0xffffff);
+    g.moveTo(cx - 3.2, cy + 6.2)
+      .quadraticCurveTo(cx, cy + 9.5, cx + 3.2, cy + 6.2)
+      .stroke(tier1Stroke(1.7));
+    // Chestnut bangs
+    g.moveTo(cx - 16, cy - 1)
+      .quadraticCurveTo(cx - 6, cy - 2, cx, cy - 9)
+      .quadraticCurveTo(cx + 6, cy - 2, cx + 16, cy - 1)
+      .lineTo(cx + 16, cy - 12)
+      .lineTo(cx - 16, cy - 12)
+      .closePath()
+      .fill(0x5c3a29)
+      .stroke(tier2Stroke(0x3a2217, 1.4));
+    return;
+  }
+
+  if (view === 'up') {
+    // Back of head: ears + full chestnut hair covering back (zero face features!)
+    g.circle(cx - 16, cy + 4, 3.8).fill(0xfce0c5).stroke(tier1Stroke(2.1));
+    g.circle(cx + 16, cy + 4, 3.8).fill(0xfce0c5).stroke(tier1Stroke(2.1));
+    g.roundRect(cx - 17, cy - 12, 34, 28, 12).fill(0x5c3a29).stroke(tier1Stroke(2.4));
+    // Tier 2 subtle layered back-hair strands & soft crown sheen
+    g.moveTo(cx - 8, cy - 5).quadraticCurveTo(cx - 10, cy + 6, cx - 7, cy + 14).stroke(tier2Stroke(0x3c2317, 1.2));
+    g.moveTo(cx, cy - 6).quadraticCurveTo(cx + 1, cy + 6, cx, cy + 14).stroke(tier2Stroke(0x3c2317, 1.2));
+    g.moveTo(cx + 8, cy - 5).quadraticCurveTo(cx + 10, cy + 6, cx + 7, cy + 14).stroke(tier2Stroke(0x3c2317, 1.2));
+    g.moveTo(cx - 10, cy - 5).quadraticCurveTo(cx, cy - 8, cx + 10, cy - 5).stroke({ width: 1.8, color: 0x7a503a, alpha: 0.55, cap: 'round' });
+    return;
+  }
+
+  // Side profile facing right
+  g.roundRect(cx - 14.5, cy - 11, 29, 24, 11).fill(0xfce0c5).stroke(tier1Stroke(2.4));
+  // Subtle profile nose nub on right
+  g.circle(cx + 14.4, cy + 3.2, 2.2).fill(0xfce0c5).stroke(tier1Stroke(1.9));
+  // Cover inner nose line seamlessly with face fill
+  g.rect(cx + 11.2, cy + 0.8, 3.4, 4.8).fill(0xfce0c5);
+  // Rosy cheek on right
+  g.ellipse(cx + 7.2, cy + 6.5, 3.6, 2.2).fill({ color: 0xef9c8c, alpha: 0.78 });
+  // Single expressive eye facing right + sparkle
+  g.ellipse(cx + 8.8, cy + 2.2, 2.0, 2.8).fill(INK);
+  g.circle(cx + 9.2, cy + 1.1, 0.75).fill(0xffffff);
+  // Small side smile
+  g.moveTo(cx + 9.2, cy + 7.2)
+    .quadraticCurveTo(cx + 11.8, cy + 9.2, cx + 13.4, cy + 6.6)
+    .stroke(tier1Stroke(1.6));
+  // Swept chestnut side hair covering back-left half of head (soft rounded bottom edge)
+  g.moveTo(cx - 14.5, cy + 12.5)
+    .quadraticCurveTo(cx - 16.8, cy + 10.5, cx - 16.5, cy - 3.5)
+    .quadraticCurveTo(cx - 14, cy - 12.5, cx + 4, cy - 12.5)
+    .lineTo(cx + 14.5, cy - 9)
+    .lineTo(cx + 13, cy - 3.5)
+    .quadraticCurveTo(cx + 5, cy - 5, cx + 1, cy - 1)
+    .quadraticCurveTo(cx - 2, cy + 6.5, cx - 4.2, cy + 12.5)
+    .quadraticCurveTo(cx - 9.5, cy + 14.5, cx - 14.5, cy + 12.5)
+    .closePath()
+    .fill(0x5c3a29)
+    .stroke(tier2Stroke(0x3a2217, 1.3));
+  // Visible ear peeking gently on the side
+  g.circle(cx - 2.2, cy + 4.4, 3.5).fill(0xfce0c5).stroke(tier1Stroke(2.0));
+  g.moveTo(cx - 3.1, cy + 3.4).quadraticCurveTo(cx - 1.6, cy + 4.4, cx - 2.6, cy + 5.7).stroke(tier2Stroke(0xd4a482, 0.95));
+}
+
+function drawFarmerHatPart(g: Graphics, view: 'down' | 'up' | 'side'): void {
+  // Logical 46x32, cx = 23, cuff bottom near y = 29
+  const cx = 23;
+  const brimY = 22;
+
+  if (view === 'side') {
+    // Pom-pom tilted cozily toward the back-left
+    g.circle(cx - 6, 7.5, 5.8).fill(0xfbf1de).stroke(tier1Stroke(2.3));
+    g.moveTo(cx - 17, brimY + 2)
+      .bezierCurveTo(cx - 18, 7, cx + 15, 7, cx + 16, brimY + 1)
+      .closePath()
+      .fill(0xfbf1de)
+      .stroke(tier1Stroke(2.4));
+    g.moveTo(cx - 11, brimY - 1)
+      .quadraticCurveTo(cx - 10, 12, cx - 2, 11.5)
+      .stroke({ width: 1.9, color: 0xffffff, alpha: 0.72, cap: 'round' });
+    // Tier 2 knit ribs
+    g.moveTo(cx - 7, 12).quadraticCurveTo(cx - 9, 17, cx - 9, brimY).stroke(tier2Stroke(0xcbb698, 1.15));
+    g.moveTo(cx + 1, 11).quadraticCurveTo(cx + 2, 16.5, cx + 2, brimY).stroke(tier2Stroke(0xcbb698, 1.15));
+    g.moveTo(cx + 9, 13).quadraticCurveTo(cx + 11, 17.5, cx + 11, brimY).stroke(tier2Stroke(0xcbb698, 1.15));
+    // Brim cuff slightly tilted downward at forehead (right)
+    g.roundRect(cx - 18, brimY - 1.5, 36, 7.5, 4).fill(0xf2e3c6).stroke(tier1Stroke(2.3));
+    g.moveTo(cx - 13, brimY + 2.2).lineTo(cx + 13, brimY + 2.2).stroke(tier2Stroke(0xcbb698, 1.0));
+    return;
+  }
+
+  // Front (`down`) & back (`up`) share clean silhouette with slight back-cuff differentiation
+  g.circle(cx, 7, 5.8).fill(0xfbf1de).stroke(tier1Stroke(2.3));
+  g.moveTo(cx - 17, brimY + 2)
+    .bezierCurveTo(cx - 17, 7, cx + 17, 7, cx + 17, brimY + 2)
+    .closePath()
+    .fill(0xfbf1de)
+    .stroke(tier1Stroke(2.4));
+  g.moveTo(cx - 12, brimY - 2)
+    .quadraticCurveTo(cx - 10, 11, cx - 2, 11)
+    .stroke({ width: 2, color: 0xffffff, alpha: 0.72, cap: 'round' });
+  g.moveTo(cx - 8, 12).quadraticCurveTo(cx - 10, 17, cx - 10, brimY).stroke(tier2Stroke(0xcbb698, 1.15));
+  g.moveTo(cx, 11).lineTo(cx, brimY).stroke(tier2Stroke(0xcbb698, 1.15));
+  g.moveTo(cx + 8, 12).quadraticCurveTo(cx + 10, 17, cx + 10, brimY).stroke(tier2Stroke(0xcbb698, 1.15));
+  g.roundRect(cx - 18.5, brimY - 1, 37, 7.5, 4).fill(0xf2e3c6).stroke(tier1Stroke(2.3));
+  if (view === 'up') {
+    // Cozy vertical knit stitch ticks along back cuff
+    for (let ox = -12; ox <= 12; ox += 6) {
+      g.moveTo(cx + ox, brimY + 0.5).lineTo(cx + ox, brimY + 5).stroke(tier2Stroke(0xcbb698, 0.95));
+    }
+  } else {
+    g.moveTo(cx - 14, brimY + 2.8).lineTo(cx + 14, brimY + 2.8).stroke(tier2Stroke(0xcbb698, 1.0));
   }
 }
 
@@ -1429,40 +1780,145 @@ export function createSpriteRegistry(renderer: Renderer): SpriteRegistry {
     return bakeHiDPI(renderer, g, logicalW, logicalH);
   };
 
+  // Boot-time shared seamless procedural surface washes (smooth & rough), disposed in destroySpriteRegistry
+  const washLib = createSurfaceWashLibrary();
+
   // 1x2 Farmer sprites baked at 128x256 HiDPI (64x128 logical); tool poses at 192x256 (96x128 logical)
   const farmerWalk = make(64, 128, (g) => drawFarmer(g, 'walk_a', 64));
   const dryingEmpty = make(134, 94, (g) => drawDryingRack(g, 'empty'));
 
-  const wall0 = make(64, 64, (g) => drawTerraceWall(g, 0));
-  const wall1 = make(64, 64, (g) => drawTerraceWall(g, 1));
-  const wall2 = make(64, 64, (g) => drawTerraceWall(g, 2));
+  // 3 deterministic hand-crafted variants for repeated farm props & ground tiles
+  const soilDry0 = bakeSoilTile(renderer, washLib, false, 0);
+  const soilDry1 = bakeSoilTile(renderer, washLib, false, 1);
+  const soilDry2 = bakeSoilTile(renderer, washLib, false, 2);
+  const soilWet0 = bakeSoilTile(renderer, washLib, true, 0);
+  const soilWet1 = bakeSoilTile(renderer, washLib, true, 1);
+  const soilWet2 = bakeSoilTile(renderer, washLib, true, 2);
 
-  return {
+  const crop0_0 = bakeCropStage(renderer, washLib, 0, 'arabica', 0);
+  const crop0_1 = bakeCropStage(renderer, washLib, 0, 'arabica', 1);
+  const crop0_2 = bakeCropStage(renderer, washLib, 0, 'arabica', 2);
+  const crop1_0 = bakeCropStage(renderer, washLib, 1, 'arabica', 0);
+  const crop1_1 = bakeCropStage(renderer, washLib, 1, 'arabica', 1);
+  const crop1_2 = bakeCropStage(renderer, washLib, 1, 'arabica', 2);
+  const crop2_0 = bakeCropStage(renderer, washLib, 2, 'arabica', 0);
+  const crop2_1 = bakeCropStage(renderer, washLib, 2, 'arabica', 1);
+  const crop2_2 = bakeCropStage(renderer, washLib, 2, 'arabica', 2);
+  const crop3_0 = bakeCropStage(renderer, washLib, 3, 'arabica', 0);
+  const crop3_1 = bakeCropStage(renderer, washLib, 3, 'arabica', 1);
+  const crop3_2 = bakeCropStage(renderer, washLib, 3, 'arabica', 2);
+  const cropBourbon3_0 = bakeCropStage(renderer, washLib, 3, 'bourbon', 0);
+  const cropBourbon3_1 = bakeCropStage(renderer, washLib, 3, 'bourbon', 1);
+  const cropBourbon3_2 = bakeCropStage(renderer, washLib, 3, 'bourbon', 2);
+  const cropGeisha3_0 = bakeCropStage(renderer, washLib, 3, 'geisha', 0);
+  const cropGeisha3_1 = bakeCropStage(renderer, washLib, 3, 'geisha', 1);
+  const cropGeisha3_2 = bakeCropStage(renderer, washLib, 3, 'geisha', 2);
+
+  const boulder0 = bakeBoulder(renderer, washLib, 0);
+  const boulder1 = bakeBoulder(renderer, washLib, 1);
+  const boulder2 = bakeBoulder(renderer, washLib, 2);
+
+  const weed0 = bakeWeed(renderer, washLib, 0);
+  const weed1 = bakeWeed(renderer, washLib, 1);
+  const weed2 = bakeWeed(renderer, washLib, 2);
+
+  const log0 = bakeFallenLog(renderer, washLib, 0);
+  const log1 = bakeFallenLog(renderer, washLib, 1);
+  const log2 = bakeFallenLog(renderer, washLib, 2);
+
+  const wall0 = bakeTerraceWall(renderer, washLib, 0);
+  const wall1 = bakeTerraceWall(renderer, washLib, 1);
+  const wall2 = bakeTerraceWall(renderer, washLib, 2);
+
+  const pineCanopy0 = bakePineTreeCanopy(renderer, washLib, 0);
+  const pineCanopy1 = bakePineTreeCanopy(renderer, washLib, 1);
+  const pineCanopy2 = bakePineTreeCanopy(renderer, washLib, 2);
+
+  const canopyTree0 = bakeCanopyTreeCanopy(renderer, washLib, 0);
+  const canopyTree1 = bakeCanopyTreeCanopy(renderer, washLib, 1);
+  const canopyTree2 = bakeCanopyTreeCanopy(renderer, washLib, 2);
+
+  const bush0 = bakeBush(renderer, washLib, 0);
+  const bush1 = bakeBush(renderer, washLib, 1);
+  const bush2 = bakeBush(renderer, washLib, 2);
+
+  const stonePath0 = bakeStonePath(renderer, washLib, 0);
+  const stonePath1 = bakeStonePath(renderer, washLib, 1);
+  const stonePath2 = bakeStonePath(renderer, washLib, 2);
+
+  const registry: SpriteRegistry = {
     farmer_idle: make(64, 128, (g) => drawFarmer(g, 'idle', 64)),
     farmer_walk: farmerWalk,
     farmer_walk_alt: make(64, 128, (g) => drawFarmer(g, 'walk_b', 64)),
     farmer_water: make(96, 128, (g) => drawFarmer(g, 'water', 96)),
     farmer_hoe: make(96, 128, (g) => drawFarmer(g, 'hoe', 96)),
 
-    soil_dry: make(64, 64, (g) => drawSoilTile(g, false)),
-    soil_wet: make(64, 64, (g) => drawSoilTile(g, true)),
+    farmer_part_boot_front: make(20, 18, (g) => drawFarmerBootPart(g, 'front')),
+    farmer_part_boot_side: make(22, 18, (g) => drawFarmerBootPart(g, 'side')),
+    farmer_part_arm_front: make(16, 26, (g) => drawFarmerArmPart(g, 'front')),
+    farmer_part_arm_side: make(16, 26, (g) => drawFarmerArmPart(g, 'side')),
+    farmer_part_torso_down: make(48, 38, (g) => drawFarmerTorsoPart(g, 'down')),
+    farmer_part_torso_up: make(48, 38, (g) => drawFarmerTorsoPart(g, 'up')),
+    farmer_part_torso_side: make(48, 38, (g) => drawFarmerTorsoPart(g, 'side')),
+    farmer_part_head_down: make(44, 34, (g) => drawFarmerHeadPart(g, 'down')),
+    farmer_part_head_up: make(44, 34, (g) => drawFarmerHeadPart(g, 'up')),
+    farmer_part_head_side: make(44, 34, (g) => drawFarmerHeadPart(g, 'side')),
+    farmer_part_hat_down: make(46, 32, (g) => drawFarmerHatPart(g, 'down')),
+    farmer_part_hat_up: make(46, 32, (g) => drawFarmerHatPart(g, 'up')),
+    farmer_part_hat_side: make(46, 32, (g) => drawFarmerHatPart(g, 'side')),
 
-    crop_stage_0: make(84, 90, (g) => drawCropStage(g, 0)),
-    crop_stage_1: make(84, 90, (g) => drawCropStage(g, 1)),
-    crop_stage_2: make(84, 90, (g) => drawCropStage(g, 2)),
-    crop_stage_3: make(84, 90, (g) => drawCropStage(g, 3, 'arabica')),
-    crop_bourbon_stage_3: make(84, 90, (g) => drawCropStage(g, 3, 'bourbon')),
-    crop_geisha_stage_3: make(84, 90, (g) => drawCropStage(g, 3, 'geisha')),
+    soil_dry: soilDry0,
+    soil_dry_0: soilDry0,
+    soil_dry_1: soilDry1,
+    soil_dry_2: soilDry2,
+    soil_wet: soilWet0,
+    soil_wet_0: soilWet0,
+    soil_wet_1: soilWet1,
+    soil_wet_2: soilWet2,
 
-    boulder: make(64, 64, drawBoulder),
-    weed: make(64, 64, drawWeed),
-    log: make(72, 64, drawFallenLog),
+    crop_stage_0: crop0_0,
+    crop_stage_0_0: crop0_0,
+    crop_stage_0_1: crop0_1,
+    crop_stage_0_2: crop0_2,
+    crop_stage_1: crop1_0,
+    crop_stage_1_0: crop1_0,
+    crop_stage_1_1: crop1_1,
+    crop_stage_1_2: crop1_2,
+    crop_stage_2: crop2_0,
+    crop_stage_2_0: crop2_0,
+    crop_stage_2_1: crop2_1,
+    crop_stage_2_2: crop2_2,
+    crop_stage_3: crop3_0,
+    crop_stage_3_0: crop3_0,
+    crop_stage_3_1: crop3_1,
+    crop_stage_3_2: crop3_2,
+    crop_bourbon_stage_3: cropBourbon3_0,
+    crop_bourbon_stage_3_0: cropBourbon3_0,
+    crop_bourbon_stage_3_1: cropBourbon3_1,
+    crop_bourbon_stage_3_2: cropBourbon3_2,
+    crop_geisha_stage_3: cropGeisha3_0,
+    crop_geisha_stage_3_0: cropGeisha3_0,
+    crop_geisha_stage_3_1: cropGeisha3_1,
+    crop_geisha_stage_3_2: cropGeisha3_2,
+
+    boulder: boulder0,
+    boulder_0: boulder0,
+    boulder_1: boulder1,
+    boulder_2: boulder2,
+    weed: weed0,
+    weed_0: weed0,
+    weed_1: weed1,
+    weed_2: weed2,
+    log: log0,
+    log_0: log0,
+    log_1: log1,
+    log_2: log2,
 
     cabin: make(224, 236, drawCabinFull),
-    cabin_base: make(224, 236, drawCabinBase),
-    cabin_roof: make(224, 236, drawCabinRoof),
+    cabin_base: bakeCabinBase(renderer, washLib),
+    cabin_roof: bakeCabinRoof(renderer, washLib),
 
-    roaster: make(132, 120, drawRoaster),
+    roaster: bakeRoaster(renderer, washLib),
 
     drying_rack: dryingEmpty,
     drying_rack_empty: dryingEmpty,
@@ -1490,7 +1946,7 @@ export function createSpriteRegistry(renderer: Renderer): SpriteRegistry {
       drawCoveredShedBase(g, 'drying_geisha')
     ),
     drying_shed_base_ready: make(148, 148, (g) => drawCoveredShedBase(g, 'ready')),
-    drying_shed_roof: make(148, 148, drawCoveredShedRoof),
+    drying_shed_roof: bakeCoveredShedRoof(renderer, washLib),
 
     ready_badge: make(36, 44, drawReadyBadge),
     terrace_wall: wall0,
@@ -1504,18 +1960,30 @@ export function createSpriteRegistry(renderer: Renderer): SpriteRegistry {
 
     pine_tree: make(88, 116, drawPineTreeFull),
     pine_tree_trunk: make(88, 116, drawPineTreeTrunk),
-    pine_tree_canopy: make(88, 116, drawPineTreeCanopy),
+    pine_tree_canopy: pineCanopy0,
+    pine_tree_canopy_0: pineCanopy0,
+    pine_tree_canopy_1: pineCanopy1,
+    pine_tree_canopy_2: pineCanopy2,
     canopy_tree: make(88, 112, drawCanopyTreeFull),
     canopy_tree_trunk: make(88, 112, drawCanopyTreeTrunk),
-    canopy_tree_canopy: make(88, 112, drawCanopyTreeCanopy),
-    bush: make(64, 60, drawBush),
+    canopy_tree_canopy: canopyTree0,
+    canopy_tree_canopy_0: canopyTree0,
+    canopy_tree_canopy_1: canopyTree1,
+    canopy_tree_canopy_2: canopyTree2,
+    bush: bush0,
+    bush_0: bush0,
+    bush_1: bush1,
+    bush_2: bush2,
 
     shadow_ellipse: createContactShadowTexture(),
     glow_warm: createWarmGlowTexture(),
     paper_grain: createPaperGrainTexture(),
 
-    storage_chest: make(64, 64, drawStorageChest),
-    stone_path: make(64, 64, drawStonePath),
+    storage_chest: bakeStorageChest(renderer, washLib),
+    stone_path: stonePath0,
+    stone_path_0: stonePath0,
+    stone_path_1: stonePath1,
+    stone_path_2: stonePath2,
 
     particle_water: make(16, 16, (g) => {
       g.circle(8, 8, 5).fill(PALETTE.waterLight).stroke(tier2Stroke(PALETTE.waterDeep, 1.3));
@@ -1545,11 +2013,19 @@ export function createSpriteRegistry(renderer: Renderer): SpriteRegistry {
       g.moveTo(3.5, 7).lineTo(14.5, 7).stroke({ width: 0.9, color: 0x9a4719 });
     }),
   };
+
+  REGISTRY_WASH_LIBS.set(registry, washLib);
+  return registry;
 }
 
-/** Explicitly destroys every unique baked texture in the registry to prevent VRAM leaks. */
+/** Explicitly destroys every unique baked texture and shared surface wash in the registry to prevent VRAM leaks. */
 export function destroySpriteRegistry(registry: SpriteRegistry | null | undefined): void {
   if (!registry) return;
+  const washLib = REGISTRY_WASH_LIBS.get(registry);
+  if (washLib) {
+    destroySurfaceWashLibrary(washLib);
+    REGISTRY_WASH_LIBS.delete(registry);
+  }
   const seen = new Set<Texture>();
   for (const tex of Object.values(registry)) {
     if (!tex || seen.has(tex)) continue;

@@ -6,12 +6,13 @@ import { useGameStore } from '../state/gameStore';
 
 const SHORTCUTS = [
   { keys: 'WASD / Arrows', action: 'Move Farmer' },
-  { keys: 'Space / E / Click', action: 'Use Tool / Interact / Place' },
-  { keys: 'I / Tab', action: 'Open Backpack & Crafting' },
-  { keys: '1 – 6', action: 'Select Tool Belt Slot' },
-  { keys: 'Q', action: 'Swap Seeds (Arabica / Bourbon / Geisha)' },
+  { keys: 'Space / E / Click', action: 'Use Equipped Item / Interact / Place' },
+  { keys: '1–9, 0 / Wheel', action: 'Select Hotbar Slot (10 Slots)' },
+  { keys: 'Tab / Shift+Tab', action: 'Cycle Hotbar Rows (Row I / II)' },
+  { keys: 'I / B', action: 'Open Field Journal & Crafting' },
+  { keys: 'Q', action: 'Jump to Next Carried Seed Pouch' },
   { keys: 'Esc / Right-Click', action: 'Close Modal / Cancel Place / Pause' },
-  { keys: 'Scroll / + / −', action: 'Zoom Camera' },
+  { keys: '+ / − / Scroll', action: 'Zoom Camera' },
   { keys: 'M', action: 'Mute / Unmute Audio' },
 ];
 
@@ -45,20 +46,20 @@ export function PauseModal() {
       data-testid="pause-modal"
       className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-[#2B1B17]/55 p-3 sm:p-4"
     >
-      <div className="parchment-card flex max-h-[92vh] w-full max-w-md flex-col overflow-y-auto rounded-2xl p-4 text-[#2B1B17] sm:p-5">
+      <div className="journal-sheet flex max-h-[92vh] w-full max-w-md flex-col overflow-y-auto rounded-2xl p-4 text-[#2B1B17] sm:p-5">
         <div className="text-center">
           <h2 id="pause-modal-title" className="font-display text-2xl font-extrabold tracking-wide">
             GAME PAUSED
           </h2>
-          <p className="mt-0.5 text-xs font-bold text-[#5B4136]">
+          <p className="font-mono-num mt-0.5 text-xs font-bold text-[#5C4234]">
             {formatSeasonName(season)} · Day {seasonDay} · {formatClock(timeMinutes)} ·{' '}
             {weatherLabel}
           </p>
 
-          {/* Auto-Save Status Badge */}
+          {/* Auto-Save Status Line */}
           <div
             data-testid="pause-save-badge"
-            className="mt-2.5 inline-flex items-center gap-1.5 rounded-full border-2 border-[#2B1B17] bg-[#D6E8C8] px-3.5 py-0.5 text-xs font-extrabold text-[#1C5D49]"
+            className="mt-2 inline-flex items-center gap-1.5 text-xs font-extrabold text-[#255C46]"
           >
             <span>✓</span>
             <span>{savedBadgeText}</span>
@@ -80,7 +81,7 @@ export function PauseModal() {
             type="button"
             data-testid="pause-save-btn"
             onClick={() => saveGameNow('manual')}
-            className="parchment-btn w-full cursor-pointer rounded-xl py-2 text-sm font-extrabold"
+            className="journal-btn w-full cursor-pointer rounded-xl py-2 text-sm font-extrabold"
           >
             SAVE GAME NOW
           </button>
@@ -89,7 +90,7 @@ export function PauseModal() {
             type="button"
             data-testid="pause-controls-toggle"
             onClick={() => setShowControls((v) => !v)}
-            className="parchment-btn flex w-full cursor-pointer items-center justify-between rounded-xl px-4 py-2 text-sm font-extrabold"
+            className="journal-btn flex w-full cursor-pointer items-center justify-between rounded-xl px-4 py-2 text-sm font-extrabold"
           >
             <span>CONTROLS &amp; SHORTCUTS</span>
             <span>{showControls ? '▲' : '▼'}</span>
@@ -145,7 +146,7 @@ export function PauseModal() {
               type="button"
               data-testid="pause-reset-btn"
               onClick={() => setConfirmReset(true)}
-              className="parchment-btn w-full cursor-pointer rounded-xl py-2 text-sm font-extrabold text-[#8B3A22]"
+              className="journal-btn w-full cursor-pointer rounded-xl py-2 text-sm font-extrabold text-[#8B3A22]"
             >
               NEW FARM / RESET
             </button>
@@ -158,7 +159,7 @@ export function PauseModal() {
                 <button
                   type="button"
                   onClick={() => setConfirmReset(false)}
-                  className="parchment-btn cursor-pointer rounded-lg py-1.5 text-xs font-extrabold"
+                  className="journal-btn cursor-pointer rounded-lg py-1.5 text-xs font-extrabold"
                 >
                   Cancel
                 </button>

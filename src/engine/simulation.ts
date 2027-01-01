@@ -1,5 +1,7 @@
 import {
+  CORE_TOOL_ITEM_IDS,
   CRAFTING_RECIPES,
+  CoreToolKind,
   DerivedInventorySummary,
   ITEM_REGISTRY,
   InventorySlot,
@@ -14,6 +16,10 @@ import {
   getRoastedItemId,
   getSeedItemId,
   getSlotItemCount,
+  getToolKindForItem,
+  getVarietalForSeedItem,
+  isPlaceableItem,
+  isSeedItem,
   removeItemFromSlots,
   resizeSlots,
 } from '../data/items';
@@ -39,6 +45,7 @@ import {
   FarmUpgrades,
   GEISHA_SEED_PACK_COST,
   GEISHA_SEED_PACK_QTY,
+  HOTBAR_SLOTS,
   LARGE_DRYING_RACK_CAPACITY,
   MAX_ENERGY,
   MAX_WATER,
@@ -89,6 +96,12 @@ export interface SimulationState {
   backpackSlots: InventorySlot[];
   /** Derived summary kept strictly in sync with backpackSlots + upgrades */
   inventory: Inventory;
+  /** Unified 10-slot hotbar cursor: active row (0..rows-1) and column (0..9). */
+  activeHotbarRow: number;
+  activeHotbarCol: number;
+  /** When true, Auto-Sort preserves Row 1 (slots 0..9) tool & loadout positions. */
+  lockHotbarOnSort: boolean;
+  /** Legacy tool index mirror kept for compatibility with older callers/tests. */
   activeToolIndex: number;
   activeSeedVarietal: VarietalId;
   waterLevel: number;
@@ -143,6 +156,96 @@ export interface ToolActionResult {
 
 export type FacingDir = 'down' | 'up' | 'left' | 'right';
 
+export const STRIDE_FREQ = 0.088; // radians per world unit moved (~1.1 full cycles per tile)
+export const FACING_DEADZONE = 0.08;
+export const FACING_HYSTERESIS = 1.22; // new axis must exceed current axis by 22% to switch
+export const MOVE_BLEND_IN_RATE = 15;
+export const MOVE_BLEND_OUT_RATE = 12;
+
+export interface FarmerLocomotionState {
+  facing: FacingDir;
+  walkPhase: number;
+  moveBlend: number;
+}
+
+export function createFarmerLocomotionState(facing: FacingDir = 'down'): FarmerLocomotionState {
+  return { facing, walkPhase: 0, moveBlend: 0 };
+}
+
+/**
+ * Resolves discrete 4-way facing from movement velocity with a deadzone and
+ * axis hysteresis so diagonal travel never flickers rapidly between directions.
+ * Preserves currentFacing when idle.
+ */
+export function resolveFacingDirection(
+  vx: number,
+  vy: number,
+  currentFacing: FacingDir
+): FacingDir {
+  const ax = Math.abs(vx);
+  const ay = Math.abs(vy);
+  if (ax < FACING_DEADZONE && ay < FACING_DEADZONE) {
+    return currentFacing;
+  }
+
+  const isCurrentHorizontal = currentFacing === 'left' || currentFacing === 'right';
+  if (isCurrentHorizontal) {
+    if (ay > ax * FACING_HYSTERESIS) {
+      return vy > 0 ? 'down' : 'up';
+    }
+    if (ax >= FACING_DEADZONE) {
+      return vx > 0 ? 'right' : 'left';
+    }
+    return vy > 0 ? 'down' : 'up';
+  }
+
+  if (ax > ay * FACING_HYSTERESIS) {
+    return vx > 0 ? 'right' : 'left';
+  }
+  if (ay >= FACING_DEADZONE) {
+    return vy > 0 ? 'down' : 'up';
+  }
+  return vx > 0 ? 'right' : 'left';
+}
+
+/**
+ * Advances distance-driven walkPhase and exponentially damps moveBlend (0..1)
+ * in-place so the game loop allocates zero heap objects per tick.
+ * Returns true when a foot crosses a ground-strike half-stride (for step foley).
+ */
+export function stepFarmerLocomotion(
+  state: FarmerLocomotionState,
+  vx: number,
+  vy: number,
+  actualSpeed: number,
+  dt: number
+): boolean {
+  state.facing = resolveFacingDirection(vx, vy, state.facing);
+
+  const safeDt = Math.max(0, dt);
+  const moving = actualSpeed > 2;
+  const targetBlend = moving ? 1 : 0;
+  const rate = moving ? MOVE_BLEND_IN_RATE : MOVE_BLEND_OUT_RATE;
+  state.moveBlend += (targetBlend - state.moveBlend) * (1 - Math.exp(-rate * safeDt));
+  if (!moving && state.moveBlend < 0.002) {
+    state.moveBlend = 0;
+  } else if (moving && state.moveBlend > 0.998) {
+    state.moveBlend = 1;
+  }
+
+  let stepped = false;
+  if (moving && safeDt > 0) {
+    const prevHalfStep = Math.floor(state.walkPhase / Math.PI);
+    const nextPhase = state.walkPhase + actualSpeed * safeDt * STRIDE_FREQ;
+    const nextHalfStep = Math.floor(nextPhase / Math.PI);
+    stepped = nextHalfStep !== prevHalfStep;
+    const twoPi = Math.PI * 2;
+    state.walkPhase = nextPhase >= twoPi * 512 ? nextPhase % twoPi : nextPhase;
+  }
+
+  return stepped;
+}
+
 export const RAKE_ENERGY_COST = 2;
 
 export function syncDerivedInventory(
@@ -152,15 +255,81 @@ export function syncDerivedInventory(
   return deriveInventoryFromSlots(slots, upgrades);
 }
 
+export function getHotbarRowCount(capacity: number): number {
+  return Math.max(1, Math.ceil(capacity / HOTBAR_SLOTS));
+}
+
+export function getEquippedSlotIndex(
+  state: Pick<SimulationState, 'activeHotbarRow' | 'activeHotbarCol' | 'backpackCapacity'>
+): number {
+  const rowCount = getHotbarRowCount(state.backpackCapacity);
+  const row = Math.max(0, Math.min(rowCount - 1, Math.floor(state.activeHotbarRow)));
+  const col = Math.max(0, Math.min(HOTBAR_SLOTS - 1, Math.floor(state.activeHotbarCol)));
+  return Math.min(Math.max(0, state.backpackCapacity - 1), row * HOTBAR_SLOTS + col);
+}
+
+export function getEquippedSlot(
+  state: Pick<
+    SimulationState,
+    'activeHotbarRow' | 'activeHotbarCol' | 'backpackCapacity' | 'backpackSlots'
+  >
+): InventorySlot {
+  const idx = getEquippedSlotIndex(state);
+  return state.backpackSlots[idx] ?? null;
+}
+
+export function cycleHotbarRowState(
+  state: SimulationState,
+  delta: 1 | -1 = 1
+): { nextState: SimulationState; changed: boolean } {
+  const rowCount = getHotbarRowCount(state.backpackCapacity);
+  if (rowCount <= 1) {
+    return { nextState: state, changed: false };
+  }
+  const nextRow = (state.activeHotbarRow + delta + rowCount) % rowCount;
+  const equipped = state.backpackSlots[nextRow * HOTBAR_SLOTS + state.activeHotbarCol] ?? null;
+  const nextVarietal = equipped ? getVarietalForSeedItem(equipped.itemId) : null;
+  return {
+    changed: nextRow !== state.activeHotbarRow,
+    nextState: {
+      ...state,
+      activeHotbarRow: nextRow,
+      activeSeedVarietal: nextVarietal ?? state.activeSeedVarietal,
+    },
+  };
+}
+
 /**
- * Helper to create initial backpack slots seeded with starting Arabica & Yellow Bourbon seeds.
+ * Finds the next carried seed packet slot index (wrapping around) for quick Q switching.
+ */
+export function findNextSeedSlotIndex(
+  slots: readonly InventorySlot[],
+  currentFlatIdx: number
+): number | null {
+  if (slots.length === 0) return null;
+  for (let offset = 1; offset <= slots.length; offset++) {
+    const idx = (currentFlatIdx + offset + slots.length) % slots.length;
+    const slot = slots[idx];
+    if (slot && slot.qty > 0 && isSeedItem(slot.itemId)) {
+      return idx;
+    }
+  }
+  return null;
+}
+
+/**
+ * Helper to create initial unified backpack slots:
+ * Row 1 Slots 1-5 hold the 5 core farm tools; Slots 6-7 hold starter Arabica & Bourbon seeds.
  */
 export function createInitialBackpackSlots(
   capacity = BACKPACK_BASE_CAPACITY,
   arabicaSeeds = 12,
   bourbonSeeds = 4
 ): InventorySlot[] {
-  let slots = createEmptySlots(capacity);
+  let slots = createEmptySlots(Math.max(capacity, HOTBAR_SLOTS));
+  for (let i = 0; i < CORE_TOOL_ITEM_IDS.length && i < slots.length; i++) {
+    slots[i] = { itemId: CORE_TOOL_ITEM_IDS[i], qty: 1 };
+  }
   if (arabicaSeeds > 0) {
     slots = addItemToSlots(slots, 'arabica_seeds', arabicaSeeds).slots;
   }
@@ -739,16 +908,11 @@ export function brewCoffeeState(
   };
 }
 
-export function executeToolAt(
+function tryInteractWorldLandmark(
   state: SimulationState,
   tx: number,
-  ty: number,
-  facing: FacingDir = 'down'
-): ToolActionResult {
-  if (!isInBounds(tx, ty, state.tiles)) {
-    return { nextState: state, changed: false, kind: 'noop', tx, ty };
-  }
-
+  ty: number
+): ToolActionResult | null {
   const tile = state.tiles[ty][tx];
 
   // --- PLACED INTERACTIVE OBJECTS (Chests & Extra Drying Racks) ---
@@ -774,7 +938,7 @@ export function executeToolAt(
     };
   }
 
-  // --- BUILT-IN INTERACTIVE STRUCTURES (work regardless of active tool) ---
+  // --- BUILT-IN INTERACTIVE STRUCTURES (work regardless of active hotbar item) ---
   if (tile.prop === 'cabin_door' || tile.prop === 'cabin') {
     if (tile.prop === 'cabin_door') {
       return {
@@ -796,7 +960,6 @@ export function executeToolAt(
     };
   }
 
-  // Starter Terrace Drying Rack → Opens dedicated Drying Rack Modal
   if (tile.prop === 'drying_rack') {
     return {
       nextState: state,
@@ -808,7 +971,6 @@ export function executeToolAt(
     };
   }
 
-  // Compact Drum Roaster
   if (tile.prop === 'roaster') {
     const greenArabica = getSlotItemCount(state.backpackSlots, 'green_beans');
     const greenBourbon = getSlotItemCount(state.backpackSlots, 'bourbon_green_beans');
@@ -833,7 +995,6 @@ export function executeToolAt(
     };
   }
 
-  // East Signpost & Warp-to-City Mask
   const tileFlags = getTileFlags(ACTIVE_MAP, tx, ty);
   if (tile.prop === 'signpost' || tileFlags.warpToCity) {
     return {
@@ -846,14 +1007,24 @@ export function executeToolAt(
     };
   }
 
-  const tool = TOOLS[state.activeToolIndex];
-  if (!tool) {
-    return { nextState: state, changed: false, kind: 'noop', tx, ty };
-  }
+  return null;
+}
+
+function executeCoreToolKindAt(
+  state: SimulationState,
+  toolKind: CoreToolKind,
+  energyCost: number,
+  tx: number,
+  ty: number,
+  facing: FacingDir
+): ToolActionResult {
+  const tile = state.tiles[ty][tx];
+  const tileFlags = getTileFlags(ACTIVE_MAP, tx, ty);
+  const placedObj = findPlacedObjectAt(state.placedObjects, tx, ty);
 
   // Watering can refill at stream costs 0 energy
   if (
-    tool.id === 'watering_can' &&
+    toolKind === 'watering_can' &&
     (isWaterSource(state.tiles, tx, ty) || tile.terrain === 'bridge')
   ) {
     const nextState: SimulationState = {
@@ -870,8 +1041,7 @@ export function executeToolAt(
     };
   }
 
-  // Energy guard for energy-consuming tools
-  if (tool.energyCost > 0 && state.energy < tool.energyCost) {
+  if (energyCost > 0 && state.energy < energyCost) {
     return {
       nextState: state,
       changed: false,
@@ -882,19 +1052,26 @@ export function executeToolAt(
     };
   }
 
-  switch (tool.id) {
+  switch (toolKind) {
     case 'pickaxe': {
       if (tile.clutter !== 'boulder') {
         return { nextState: state, changed: false, kind: 'noop', tx, ty };
       }
       if (!canFitItemInSlots(state.backpackSlots, 'stone', 2)) {
-        return { nextState: state, changed: false, kind: 'error', floatingText: 'Backpack Full!', tx, ty };
+        return {
+          nextState: state,
+          changed: false,
+          kind: 'error',
+          floatingText: 'Backpack Full!',
+          tx,
+          ty,
+        };
       }
       const addRes = addItemToSlots(state.backpackSlots, 'stone', 2);
       const tiles = cloneTilesWithUpdate(state.tiles, tx, ty, { clutter: 'none' });
       return {
         nextState: withUpdatedSlots(state, addRes.slots, {
-          energy: Math.max(0, state.energy - tool.energyCost),
+          energy: Math.max(0, state.energy - energyCost),
           tiles,
         }),
         changed: true,
@@ -915,7 +1092,7 @@ export function executeToolAt(
       return {
         nextState: {
           ...state,
-          energy: Math.max(0, state.energy - tool.energyCost),
+          energy: Math.max(0, state.energy - energyCost),
           tiles,
         },
         changed: true,
@@ -972,7 +1149,7 @@ export function executeToolAt(
       return {
         nextState: {
           ...state,
-          energy: Math.max(0, state.energy - tool.energyCost),
+          energy: Math.max(0, state.energy - energyCost),
           waterLevel: Math.max(0, state.waterLevel - waterSpent),
           tiles,
         },
@@ -1027,40 +1204,6 @@ export function executeToolAt(
       };
     }
 
-    case 'arabica_seeds': {
-      if (tile.soil === 'none' || tile.cropStage !== null || tile.clutter !== 'none') {
-        return { nextState: state, changed: false, kind: 'noop', tx, ty };
-      }
-      const varietal = state.activeSeedVarietal;
-      const seedItemId = getSeedItemId(varietal);
-      const stock = getSlotItemCount(state.backpackSlots, seedItemId);
-      if (stock <= 0) {
-        return {
-          nextState: state,
-          changed: false,
-          kind: 'error',
-          floatingText: `No ${VARIETAL_CONFIG[varietal].shortName} Seeds · Visit City`,
-          tx,
-          ty,
-        };
-      }
-      const remRes = removeItemFromSlots(state.backpackSlots, seedItemId, 1);
-      const tiles = cloneTilesWithUpdate(state.tiles, tx, ty, {
-        cropStage: 0,
-        varietal,
-        growthDays: 0,
-        isRegrowing: false,
-      });
-      return {
-        nextState: withUpdatedSlots(state, remRes.slots, { tiles }),
-        changed: true,
-        kind: 'plant',
-        floatingText: `Planted ${VARIETAL_CONFIG[varietal].shortName}`,
-        tx,
-        ty,
-      };
-    }
-
     case 'shears': {
       if (tile.clutter !== 'weed' && tile.clutter !== 'log') {
         return { nextState: state, changed: false, kind: 'noop', tx, ty };
@@ -1082,7 +1225,7 @@ export function executeToolAt(
       const tiles = cloneTilesWithUpdate(state.tiles, tx, ty, { clutter: 'none' });
       return {
         nextState: withUpdatedSlots(state, addRes.slots, {
-          energy: Math.max(0, state.energy - tool.energyCost),
+          energy: Math.max(0, state.energy - energyCost),
           tiles,
         }),
         changed: true,
@@ -1093,6 +1236,134 @@ export function executeToolAt(
       };
     }
   }
+}
+
+function executePlantSeedAt(
+  state: SimulationState,
+  varietal: VarietalId,
+  tx: number,
+  ty: number
+): ToolActionResult {
+  const tile = state.tiles[ty][tx];
+  if (tile.soil === 'none' || tile.cropStage !== null || tile.clutter !== 'none') {
+    return { nextState: state, changed: false, kind: 'noop', tx, ty };
+  }
+  const seedItemId = getSeedItemId(varietal);
+  const stock = getSlotItemCount(state.backpackSlots, seedItemId);
+  if (stock <= 0) {
+    return {
+      nextState: state,
+      changed: false,
+      kind: 'error',
+      floatingText: `No ${VARIETAL_CONFIG[varietal].shortName} Seeds · Visit City`,
+      tx,
+      ty,
+    };
+  }
+  const remRes = removeItemFromSlots(state.backpackSlots, seedItemId, 1);
+  const tiles = cloneTilesWithUpdate(state.tiles, tx, ty, {
+    cropStage: 0,
+    varietal,
+    growthDays: 0,
+    isRegrowing: false,
+  });
+  return {
+    nextState: withUpdatedSlots(state, remRes.slots, {
+      tiles,
+      activeSeedVarietal: varietal,
+    }),
+    changed: true,
+    kind: 'plant',
+    floatingText: `Planted ${VARIETAL_CONFIG[varietal].shortName}`,
+    tx,
+    ty,
+  };
+}
+
+/**
+ * Primary Stardew-style unified hotbar action:
+ * Dispatches world landmark interaction first, then executes whatever is equipped in the
+ * active hotbar slot (Tool, Seed Packet, or Placeable).
+ */
+export function executeEquippedSlotAt(
+  state: SimulationState,
+  tx: number,
+  ty: number,
+  facing: FacingDir = 'down',
+  playerTile?: { tx: number; ty: number }
+): ToolActionResult {
+  if (!isInBounds(tx, ty, state.tiles)) {
+    return { nextState: state, changed: false, kind: 'noop', tx, ty };
+  }
+
+  const landmarkRes = tryInteractWorldLandmark(state, tx, ty);
+  if (landmarkRes) return landmarkRes;
+
+  const equipped = getEquippedSlot(state);
+  if (!equipped || equipped.qty <= 0) {
+    return { nextState: state, changed: false, kind: 'noop', tx, ty };
+  }
+
+  const toolKind = getToolKindForItem(equipped.itemId);
+  if (toolKind) {
+    const def = ITEM_REGISTRY[equipped.itemId];
+    return executeCoreToolKindAt(state, toolKind, def.energyCost ?? 0, tx, ty, facing);
+  }
+
+  const seedVarietal = getVarietalForSeedItem(equipped.itemId);
+  if (seedVarietal) {
+    return executePlantSeedAt(state, seedVarietal, tx, ty);
+  }
+
+  if (isPlaceableItem(equipped.itemId)) {
+    const placed = placeObjectAtState(state, equipped.itemId, tx, ty, playerTile);
+    if (!placed.ok) {
+      return {
+        nextState: state,
+        changed: false,
+        kind: 'error',
+        floatingText: placed.reason ?? 'Blocked Tile',
+        tx,
+        ty,
+      };
+    }
+    return {
+      nextState: placed.nextState,
+      changed: true,
+      kind: 'place_object',
+      floatingText: `Placed ${ITEM_REGISTRY[equipped.itemId].shortName}`,
+      tx,
+      ty,
+    };
+  }
+
+  return { nextState: state, changed: false, kind: 'noop', tx, ty };
+}
+
+/**
+ * Legacy tool-index entry point preserved for pure simulation unit tests that pass activeToolIndex (0..5).
+ */
+export function executeToolAt(
+  state: SimulationState,
+  tx: number,
+  ty: number,
+  facing: FacingDir = 'down'
+): ToolActionResult {
+  if (!isInBounds(tx, ty, state.tiles)) {
+    return { nextState: state, changed: false, kind: 'noop', tx, ty };
+  }
+
+  const landmarkRes = tryInteractWorldLandmark(state, tx, ty);
+  if (landmarkRes) return landmarkRes;
+
+  const tool = TOOLS[state.activeToolIndex];
+  if (!tool) {
+    return { nextState: state, changed: false, kind: 'noop', tx, ty };
+  }
+  if (tool.id === 'arabica_seeds') {
+    return executePlantSeedAt(state, state.activeSeedVarietal, tx, ty);
+  }
+  return executeCoreToolKindAt(state, tool.id, tool.energyCost, tx, ty, facing);
 }
 
 export function completeRoastState(

@@ -1,6 +1,7 @@
 import {
   InventorySlot,
   createEmptySlots,
+  ensureCoreToolsInSlots,
   isItemId,
   resizeSlots,
 } from '../data/items';
@@ -8,6 +9,7 @@ import { ACTIVE_MAP } from '../data/maps/hillsideFarm';
 import {
   SimulationState,
   formatClock,
+  getHotbarRowCount,
   syncDerivedInventory,
 } from '../engine/simulation';
 import {
@@ -20,6 +22,7 @@ import {
   DRYING_DAYS_REQUIRED,
   DryingRackState,
   FarmUpgrades,
+  HOTBAR_SLOTS,
   MAX_ENERGY,
   MAX_WATER,
   PlacedObject,
@@ -38,7 +41,7 @@ import {
 } from '../engine/worldConfig';
 
 export const SAVE_STORAGE_KEY = 'hearth_roast_save_v1';
-export const SAVE_SCHEMA_VERSION = 1;
+export const SAVE_SCHEMA_VERSION = 2;
 
 export interface SaveMeta {
   day: number;
@@ -65,6 +68,9 @@ export interface SerializedFarmSave {
   backpackCapacity: number;
   backpackSlots: InventorySlot[];
   upgrades: FarmUpgrades;
+  activeHotbarRow?: number;
+  activeHotbarCol?: number;
+  lockHotbarOnSort?: boolean;
   activeToolIndex: number;
   activeSeedVarietal: VarietalId;
   waterLevel: number;
@@ -204,6 +210,9 @@ export function serializeFarmSave(
     backpackCapacity: state.backpackCapacity,
     backpackSlots: state.backpackSlots,
     upgrades: state.inventory.upgrades,
+    activeHotbarRow: state.activeHotbarRow,
+    activeHotbarCol: state.activeHotbarCol,
+    lockHotbarOnSort: state.lockHotbarOnSort,
     activeToolIndex: state.activeToolIndex,
     activeSeedVarietal: state.activeSeedVarietal,
     waterLevel: state.waterLevel,
@@ -232,7 +241,7 @@ export function parseFarmSave(
     const loadedSchemaVersion =
       typeof parsed.schemaVersion === 'number' ? parsed.schemaVersion : parsed.version;
     if (
-      loadedSchemaVersion !== SAVE_SCHEMA_VERSION ||
+      (loadedSchemaVersion !== 1 && loadedSchemaVersion !== SAVE_SCHEMA_VERSION) ||
       parsed.mapId !== ACTIVE_MAP.id ||
       typeof parsed.day !== 'number' ||
       !Array.isArray(parsed.tiles) ||
@@ -250,13 +259,20 @@ export function parseFarmSave(
       profilePresetsController: Boolean(parsed.upgrades?.profilePresetsController),
     };
 
-    const capacity = upgrades.largeBackpack
+    const baseCapacity = upgrades.largeBackpack
       ? BACKPACK_LARGE_CAPACITY
-      : typeof parsed.backpackCapacity === 'number' && parsed.backpackCapacity >= BACKPACK_LARGE_CAPACITY
+      : typeof parsed.backpackCapacity === 'number' &&
+          parsed.backpackCapacity >= BACKPACK_LARGE_CAPACITY
         ? BACKPACK_LARGE_CAPACITY
         : BACKPACK_BASE_CAPACITY;
 
-    const backpackSlots = sanitizeSlots(parsed.backpackSlots, capacity);
+    const rawLength = Array.isArray(parsed.backpackSlots)
+      ? Math.max(baseCapacity, parsed.backpackSlots.length)
+      : baseCapacity;
+    const rawSanitized = sanitizeSlots(parsed.backpackSlots, rawLength);
+    // Automatically migrates v1 saves (inserting the 5 core tools and preserving all existing items)
+    const backpackSlots = ensureCoreToolsInSlots(rawSanitized, baseCapacity);
+    const capacity = backpackSlots.length;
     const maxWaterLevel = upgrades.copperWateringCan ? COPPER_MAX_WATER : MAX_WATER;
     const placedObjects = sanitizePlacedObjects(parsed.placedObjects);
 
@@ -357,6 +373,22 @@ export function parseFarmSave(
         backpackCapacity: capacity,
         backpackSlots,
         inventory: syncDerivedInventory(backpackSlots, upgrades),
+        activeHotbarRow:
+          typeof parsed.activeHotbarRow === 'number'
+            ? Math.max(0, Math.min(getHotbarRowCount(capacity) - 1, Math.floor(parsed.activeHotbarRow)))
+            : 0,
+        activeHotbarCol:
+          typeof parsed.activeHotbarCol === 'number'
+            ? Math.max(0, Math.min(HOTBAR_SLOTS - 1, Math.floor(parsed.activeHotbarCol)))
+            : typeof parsed.activeToolIndex === 'number'
+              ? parsed.activeToolIndex === 5
+                ? 4
+                : parsed.activeToolIndex === 4
+                  ? 5
+                  : Math.max(0, Math.min(HOTBAR_SLOTS - 1, Math.floor(parsed.activeToolIndex)))
+              : 2,
+        lockHotbarOnSort:
+          typeof parsed.lockHotbarOnSort === 'boolean' ? parsed.lockHotbarOnSort : true,
         activeToolIndex:
           typeof parsed.activeToolIndex === 'number' ? parsed.activeToolIndex : 2,
         activeSeedVarietal: isValidVarietal(parsed.activeSeedVarietal)

@@ -235,15 +235,15 @@ export function DryingRackModal() {
         }
       }}
     >
-      <div className="parchment-card flex max-h-[90vh] w-full max-w-lg flex-col overflow-y-auto rounded-2xl p-5 text-[#2B1B17] sm:p-6">
+      <div className="journal-sheet flex max-h-[90vh] w-full max-w-lg flex-col overflow-y-auto rounded-2xl p-5 text-[#2B1B17] sm:p-6">
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
           <div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-baseline gap-2">
               <h2 id="drying-rack-modal-title" className="font-display text-2xl font-extrabold">
                 {rackTitle}
               </h2>
-              <span className="rounded-md border border-[#2B1B17] bg-[#F5E8CE] px-2 py-0.5 text-[11px] font-extrabold tabular-nums text-[#5B4136]">
+              <span className="font-mono-num text-xs font-bold text-[#5C4234]">
                 Max {capacity} kg
               </span>
             </div>
@@ -256,7 +256,7 @@ export function DryingRackModal() {
                 {weatherStatus.label}
               </span>
               {rack.status === 'empty' && (
-                <span className="text-xs font-bold text-[#5B4136]">
+                <span className="text-xs font-bold text-[#5C4234]">
                   Cures in {expectedDays} {expectedDays === 1 ? 'Sunny day' : 'non-rainy days'}
                 </span>
               )}
@@ -268,7 +268,7 @@ export function DryingRackModal() {
             aria-label="Close Drying Rack"
             data-testid="drying-close-btn"
             onClick={() => setActiveDryingRackId(null)}
-            className="parchment-btn flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-base font-extrabold"
+            className="journal-btn flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-base font-extrabold"
           >
             ✕
           </button>
@@ -363,7 +363,7 @@ export function DryingRackModal() {
               <button
                 type="button"
                 onClick={() => setActiveDryingRackId(null)}
-                className="parchment-btn cursor-pointer rounded-xl px-4 py-2.5 text-sm font-extrabold"
+                className="journal-btn cursor-pointer rounded-xl px-4 py-2.5 text-sm font-extrabold"
               >
                 Close
               </button>
@@ -462,7 +462,7 @@ export function DryingRackModal() {
               <button
                 type="button"
                 onClick={() => setActiveDryingRackId(null)}
-                className="parchment-btn cursor-pointer rounded-xl px-4 py-2 text-sm font-extrabold"
+                className="journal-btn cursor-pointer rounded-xl px-4 py-2 text-sm font-extrabold"
               >
                 Done
               </button>
@@ -504,7 +504,7 @@ export function DryingRackModal() {
               <button
                 type="button"
                 onClick={() => setActiveDryingRackId(null)}
-                className="parchment-btn cursor-pointer rounded-xl px-4 py-2.5 text-sm font-extrabold"
+                className="journal-btn cursor-pointer rounded-xl px-4 py-2.5 text-sm font-extrabold"
               >
                 Later
               </button>

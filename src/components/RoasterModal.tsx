@@ -223,14 +223,14 @@ export function RoasterModal() {
         }
       }}
     >
-      <div className="parchment-card flex max-h-[92vh] w-full max-w-xl flex-col overflow-y-auto rounded-2xl p-5 text-[#2B1B17] sm:p-6">
+      <div className="journal-sheet flex max-h-[92vh] w-full max-w-xl flex-col overflow-y-auto rounded-2xl p-5 text-[#2B1B17] sm:p-6">
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 id="roaster-modal-title" className="font-display text-2xl font-extrabold">
               Drum Roaster
             </h2>
-            <p className="mt-0.5 text-xs font-bold text-[#5B4136] sm:text-sm">
+            <p className="mt-0.5 text-xs font-bold text-[#5C4234] sm:text-sm">
               Drop inside the golden <strong className="text-[#8E650C]">★ Sweet-Spot</strong> for
               Specialty Grade (+40% coins · +2 Rep).
             </p>
@@ -240,7 +240,7 @@ export function RoasterModal() {
             disabled={roasting}
             aria-label="Close Roaster"
             onClick={() => setRoasterModalOpen(false)}
-            className="parchment-btn flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-base font-extrabold disabled:cursor-not-allowed disabled:opacity-40"
+            className="journal-btn flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-base font-extrabold disabled:cursor-not-allowed disabled:opacity-40"
           >
             ✕
           </button>
@@ -527,7 +527,7 @@ export function RoasterModal() {
                 <button
                   type="button"
                   onClick={() => setRoasterModalOpen(false)}
-                  className="parchment-btn cursor-pointer rounded-xl px-4 py-2.5 text-sm font-extrabold whitespace-nowrap"
+                  className="journal-btn cursor-pointer rounded-xl px-4 py-2.5 text-sm font-extrabold whitespace-nowrap"
                 >
                   Done
                 </button>
