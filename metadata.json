@@ -1,0 +1,6 @@
+{
+  "name": "Hearth & Roast: Seed-to-Cup",
+  "description": "A cozy 2D Ligne Claire coffee-farming game. Clear hillside plots, plant Arabica sprouts, water from the stream, harvest perennial red coffee cherries, and rest at your farm cabin.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
