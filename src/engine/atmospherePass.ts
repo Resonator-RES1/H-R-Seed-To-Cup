@@ -66,6 +66,7 @@ export class AtmospherePass {
   private leafContainer = new Container();
   private duskOverlay = new Graphics();
   private weatherOverlay = new Graphics();
+  private depthGradientSprite: Sprite;
   private paperGrainSprite: TilingSprite;
   private cabinGlowSprite: Sprite;
   private porchGlowSprite: Sprite;
@@ -109,18 +110,18 @@ export class AtmospherePass {
     this.cabinGlowSprite.anchor.set(0.5, 0.5);
     this.cabinGlowSprite.blendMode = 'add';
     this.cabinGlowSprite.position.set(
-      (landmarks.cabinDoor.tx + 0.5) * TILE_SIZE + 28,
-      (landmarks.cabinDoor.ty + 1) * TILE_SIZE - 56
+      (landmarks.cabinDoor.tx + 0.5) * TILE_SIZE + 36,
+      (landmarks.cabinDoor.ty + 1) * TILE_SIZE - 92
     );
-    this.cabinGlowSprite.scale.set(0.84);
+    this.cabinGlowSprite.scale.set(0.88);
     this.cabinGlowSprite.alpha = 0;
 
     this.porchGlowSprite = new Sprite(registry.glow_warm);
     this.porchGlowSprite.anchor.set(0.5, 0.5);
     this.porchGlowSprite.blendMode = 'add';
     this.porchGlowSprite.position.set(
-      (landmarks.cabinDoor.tx + 0.5) * TILE_SIZE - 18,
-      (landmarks.cabinDoor.ty + 1) * TILE_SIZE - 26
+      (landmarks.cabinDoor.tx + 0.5) * TILE_SIZE - 22,
+      (landmarks.cabinDoor.ty + 1) * TILE_SIZE - 56
     );
     this.porchGlowSprite.scale.set(0.62);
     this.porchGlowSprite.alpha = 0;
@@ -141,6 +142,12 @@ export class AtmospherePass {
       this.roasterGlowSprite
     );
 
+    // Subtle top-to-bottom atmospheric depth wash (cool distant top -> crisp warm foreground bottom)
+    this.depthGradientSprite = new Sprite(registry.depth_gradient);
+    this.depthGradientSprite.width = viewW;
+    this.depthGradientSprite.height = viewH;
+    this.depthGradientSprite.eventMode = 'none';
+
     // Seamless full-viewport Global Paper-Grain overlay (~5.5% warm tactile tooth, zero pointer interference)
     this.paperGrainSprite = new TilingSprite({
       texture: registry.paper_grain,
@@ -155,6 +162,7 @@ export class AtmospherePass {
       this.leafContainer,
       this.duskOverlay,
       this.weatherOverlay,
+      this.depthGradientSprite,
       this.paperGrainSprite
     );
 
@@ -208,6 +216,8 @@ export class AtmospherePass {
   resize(viewW: number, viewH: number): void {
     this.viewW = viewW;
     this.viewH = viewH;
+    this.depthGradientSprite.width = viewW;
+    this.depthGradientSprite.height = viewH;
     this.paperGrainSprite.width = viewW;
     this.paperGrainSprite.height = viewH;
   }

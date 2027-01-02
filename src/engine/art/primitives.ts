@@ -1,7 +1,14 @@
+/**
+ * Shared Boot-Time Procedural Art Primitives (PixiJS v8).
+ * Consolidates 2x HiDPI baking, seamless procedural surface washes,
+ * two-tier ink contours, directional form shading, and seeded organic geometry.
+ */
+
 import { Container, Graphics, Rectangle, Renderer, Texture, TilingSprite } from 'pixi.js';
-import { HIDPI_SPRITE_SCALE } from './coords';
-import { createSeededRng, hashSeed } from './prng';
-import { PALETTE, STROKE_INNER, STROKE_OUTER } from './worldConfig';
+import { HIDPI_SPRITE_SCALE } from '../coords';
+import { createSeededRng, hashSeed } from '../prng';
+import { PALETTE, STROKE_INNER, STROKE_OUTER } from '../worldConfig';
+import { BIT_E, BIT_N, BIT_S, BIT_W, isEdgeExposed } from './scaleBudget';
 
 export interface SurfaceWashLibrary {
   smooth: Texture;
@@ -25,7 +32,7 @@ export interface CraftShapeOptions {
   highlightAlpha?: number;
   /** Global bottom-right cool-tinted shadow band intensity (0 disables). */
   shadowAlpha?: number;
-  /** Shadow thickness in logical units (default 3.2). */
+  /** Shadow thickness in logical units (default 3.6). */
   shadowDepth?: number;
   /** Highlight rim thickness in logical units (default 2.4). */
   highlightDepth?: number;
@@ -33,7 +40,7 @@ export interface CraftShapeOptions {
   hatch?: boolean;
   /** Override hatch stroke color (defaults to darkened shade of fill). */
   hatchColor?: number;
-  /** Hatch line alpha (default 0.34). */
+  /** Hatch line alpha (default 0.32). */
   hatchAlpha?: number;
   /** Hatch line spacing in logical units (default 4.4). */
   hatchSpacing?: number;
@@ -43,11 +50,34 @@ export interface CraftShapeOptions {
   contourVariance?: number;
   /** Contour ink color (defaults to espresso ink #2B1B17). */
   contourColor?: number;
+  /**
+   * Optional Y threshold (in logical canvas coords) below which the outer silhouette ink
+   * smoothly tapers and breaks open (`1-2 du` ground seam) so grounded bases nest into grass.
+   */
+  bottomTaperY?: number;
+  /** Transition band height in logical units for `bottomTaperY` (default 7px ~ 1.75 du). */
+  bottomTaperBand?: number;
   /** Optional Tier 2 interior details drawn clipped inside the silhouette (under contour). */
   drawClippedDetails?: (g: Graphics) => void;
   /** Optional unclipped interior details drawn above clipped lighting and under contour. */
   drawInnerDetails?: (g: Graphics) => void;
 }
+
+/** Tier 1 Outer Silhouette Stroke — espresso ink, aligned to STROKE_OUTER = du(0.5). */
+export const tier1Stroke = (width = STROKE_OUTER) => ({
+  width,
+  color: PALETTE.espressoInk,
+  join: 'round' as const,
+  cap: 'round' as const,
+});
+
+/** Tier 2 Interior Detail Stroke — darker fill shade at half weight, aligned to STROKE_INNER = du(0.25). */
+export const tier2Stroke = (color: number, width = STROKE_INNER) => ({
+  width,
+  color,
+  join: 'round' as const,
+  cap: 'round' as const,
+});
 
 /** Shifts an RGB hex color cleanly by channel deltas. */
 export function shiftHex(hex: number, dr: number, dg: number, db: number): number {
@@ -80,6 +110,39 @@ export function mixHex(a: number, b: number, t: number): number {
   return (r << 16) | (g << 8) | bl;
 }
 
+/** Helper drawing a botanical teardrop leaf with optional Tier 1 outer ink and Tier 2 midrib vein. */
+export function drawLeaf(
+  g: Graphics,
+  x: number,
+  y: number,
+  angle: number,
+  len: number,
+  width: number,
+  color: number,
+  outerSilhouette = true
+): void {
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const tipX = x + cos * len;
+  const tipY = y + sin * len;
+  const midX = x + cos * (len * 0.5);
+  const midY = y + sin * (len * 0.5);
+  const perpX = -sin * width;
+  const perpY = cos * width;
+
+  g.moveTo(x, y)
+    .quadraticCurveTo(midX + perpX, midY + perpY, tipX, tipY)
+    .quadraticCurveTo(midX - perpX, midY - perpY, x, y)
+    .closePath()
+    .fill(color)
+    .stroke(outerSilhouette ? tier1Stroke(1.9) : tier2Stroke(0x1f4725, 1.0));
+
+  // Subtle Tier 2 central vein
+  g.moveTo(x + cos * 2, y + sin * 2)
+    .lineTo(x + cos * (len * 0.72), y + sin * (len * 0.72))
+    .stroke(tier2Stroke(0x214a26, 0.85));
+}
+
 /**
  * Generates a seamless 256x256 tileable procedural wash texture via our deterministic PRNG.
  * - 'smooth': gentle watercolor mottling for painted wood, plaster, fabrics, and ceramics.
@@ -97,8 +160,6 @@ function buildSeamlessWashTexture(kind: 'smooth' | 'rough'): Texture {
   if (!ctx) return Texture.WHITE;
 
   const rng = createSeededRng(hashSeed(kind === 'smooth' ? 0x5011a2 : 0x8f39c4, 17, 91));
-
-  // Neutral transparent base; we paint warm light & cool-umber dark pigment washes that wrap seamlessly
   ctx.clearRect(0, 0, size, size);
 
   const blobCount = kind === 'smooth' ? 68 : 120;
@@ -113,7 +174,6 @@ function buildSeamlessWashTexture(kind: 'smooth' | 'rough'): Texture {
       kind === 'smooth'
         ? (isLight ? 0.09 : 0.1) + rng() * 0.07
         : (isLight ? 0.13 : 0.16) + rng() * 0.11;
-    // Slight cool-umber dark mineral pigment vs warm sunlit cream pigment
     const col = isLight
       ? `rgba(255, 248, 232, ${alpha.toFixed(3)})`
       : kind === 'rough'
@@ -134,7 +194,6 @@ function buildSeamlessWashTexture(kind: 'smooth' | 'rough'): Texture {
     }
   }
 
-  // Fine mineral grain / tactile brushwork ticks for rough surfaces
   if (kind === 'rough') {
     const grainCount = 340;
     for (let i = 0; i < grainCount; i++) {
@@ -155,7 +214,6 @@ function buildSeamlessWashTexture(kind: 'smooth' | 'rough'): Texture {
       }
     }
   } else {
-    // Gentle directional dry-brush paper wisps for smooth materials
     const wispCount = 90;
     ctx.lineCap = 'round';
     for (let i = 0; i < wispCount; i++) {
@@ -204,8 +262,7 @@ export function destroySurfaceWashLibrary(lib: SurfaceWashLibrary | null | undef
 }
 
 /**
- * Generates a closed rounded-rectangle polygon with subtle seeded corner/edge imperfections
- * anchored to the 16x16 (`du`) footprint so silhouettes never read as machine-stamped CAD rects.
+ * Generates a closed rounded-rectangle polygon with subtle seeded corner/edge imperfections.
  */
 export function organicRoundedRectPoints(
   x: number,
@@ -220,7 +277,6 @@ export function organicRoundedRectPoints(
   const r = Math.max(0, Math.min(radius, w * 0.45, h * 0.45));
   const jitter = () => (rng() * 2 - 1) * wobble;
 
-  // Per-corner slight radius variation so no 4 corners are mathematically identical
   const rTL = Math.max(0, r * (0.86 + rng() * 0.28));
   const rTR = Math.max(0, r * (0.86 + rng() * 0.28));
   const rBR = Math.max(0, r * (0.86 + rng() * 0.28));
@@ -253,7 +309,6 @@ export function organicRoundedRectPoints(
   const hSegs = Math.max(2, Math.round(w / 18));
   const vSegs = Math.max(2, Math.round(h / 18));
 
-  // Top-left corner -> top edge -> top-right corner
   pushArc(x0 + rTL, y0 + rTL, rTL, Math.PI, Math.PI * 1.5, 3);
   pushEdgeMid(x0 + rTL, y0, x1 - rTR, y0, hSegs);
   pushArc(x1 - rTR, y0 + rTR, rTR, Math.PI * 1.5, Math.PI * 2, 3);
@@ -264,6 +319,136 @@ export function organicRoundedRectPoints(
   pushEdgeMid(x0, y1 - rBL, x0, y0 + rTL, vSegs);
 
   return pts;
+}
+
+/**
+ * Generates a tile polygon for a 4-bit cardinal bitmask (`N=1, E=2, S=4, W=8`).
+ * Connected edges flush cleanly to `0..size` with zero wobble so adjacent tiles lock
+ * seamlessly with no hairline gaps; exposed edges inset by `inset` and round outer corners.
+ */
+export function buildConnectedTilePoints(
+  size: number,
+  mask: number,
+  inset: number,
+  cornerRadius: number,
+  seed: number,
+  wobble = 0.55
+): {
+  points: number[];
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  exposedEdges: Array<{ dir: 'n' | 'e' | 's' | 'w'; pts: number[] }>;
+} {
+  const rng = createSeededRng(seed);
+  const jitter = () => (rng() * 2 - 1) * wobble;
+
+  const expN = isEdgeExposed(mask, BIT_N);
+  const expE = isEdgeExposed(mask, BIT_E);
+  const expS = isEdgeExposed(mask, BIT_S);
+  const expW = isEdgeExposed(mask, BIT_W);
+
+  const x0 = expW ? inset : 0;
+  const y0 = expN ? inset : 0;
+  const x1 = expE ? size - inset : size;
+  const y1 = expS ? size - inset : size;
+
+  const rTL = expN && expW ? cornerRadius : 0;
+  const rTR = expN && expE ? cornerRadius : 0;
+  const rBR = expS && expE ? cornerRadius : 0;
+  const rBL = expS && expW ? cornerRadius : 0;
+
+  const points: number[] = [];
+  const edgeN: number[] = [];
+  const edgeE: number[] = [];
+  const edgeS: number[] = [];
+  const edgeW: number[] = [];
+
+  const pushPt = (x: number, y: number, buckets: number[][]) => {
+    points.push(x, y);
+    for (const b of buckets) b.push(x, y);
+  };
+
+  const pushCornerArc = (
+    cx: number,
+    cy: number,
+    rad: number,
+    a0: number,
+    a1: number,
+    buckets: number[][]
+  ) => {
+    if (rad <= 0.4) {
+      pushPt(cx, cy, buckets);
+      return;
+    }
+    const steps = 3;
+    for (let i = 0; i <= steps; i++) {
+      const a = a0 + ((a1 - a0) * i) / steps;
+      pushPt(cx + Math.cos(a) * rad, cy + Math.sin(a) * rad, buckets);
+    }
+  };
+
+  // Top-left corner
+  pushCornerArc(x0 + rTL, y0 + rTL, rTL, Math.PI, Math.PI * 1.5, [
+    ...(expN ? [edgeN] : []),
+    ...(expW ? [edgeW] : []),
+  ]);
+  // Top edge (N)
+  if (expN) {
+    for (let i = 1; i <= 3; i++) {
+      const t = i / 4;
+      pushPt(x0 + rTL + (x1 - rTR - (x0 + rTL)) * t, y0 + jitter(), [edgeN]);
+    }
+  }
+  // Top-right corner
+  pushCornerArc(x1 - rTR, y0 + rTR, rTR, Math.PI * 1.5, Math.PI * 2, [
+    ...(expN ? [edgeN] : []),
+    ...(expE ? [edgeE] : []),
+  ]);
+  // Right edge (E)
+  if (expE) {
+    for (let i = 1; i <= 3; i++) {
+      const t = i / 4;
+      pushPt(x1 + jitter(), y0 + rTR + (y1 - rBR - (y0 + rTR)) * t, [edgeE]);
+    }
+  }
+  // Bottom-right corner
+  pushCornerArc(x1 - rBR, y1 - rBR, rBR, 0, Math.PI * 0.5, [
+    ...(expE ? [edgeE] : []),
+    ...(expS ? [edgeS] : []),
+  ]);
+  // Bottom edge (S)
+  if (expS) {
+    for (let i = 1; i <= 3; i++) {
+      const t = i / 4;
+      pushPt(x1 - rBR - (x1 - rBR - (x0 + rBL)) * t, y1 + jitter(), [edgeS]);
+    }
+  }
+  // Bottom-left corner
+  pushCornerArc(x0 + rBL, y1 - rBL, rBL, Math.PI * 0.5, Math.PI, [
+    ...(expS ? [edgeS] : []),
+    ...(expW ? [edgeW] : []),
+  ]);
+  // Left edge (W)
+  if (expW) {
+    for (let i = 1; i <= 3; i++) {
+      const t = i / 4;
+      pushPt(x0 + jitter(), y1 - rBL - (y1 - rBL - (y0 + rTL)) * t, [edgeW]);
+    }
+    // Close west edge seamlessly into first TL point
+    if (points.length >= 2) {
+      edgeW.push(points[0], points[1]);
+    }
+  }
+
+  const exposedEdges: Array<{ dir: 'n' | 'e' | 's' | 'w'; pts: number[] }> = [];
+  if (expN && edgeN.length >= 4) exposedEdges.push({ dir: 'n', pts: edgeN });
+  if (expE && edgeE.length >= 4) exposedEdges.push({ dir: 'e', pts: edgeE });
+  if (expS && edgeS.length >= 4) exposedEdges.push({ dir: 's', pts: edgeS });
+  if (expW && edgeW.length >= 4) exposedEdges.push({ dir: 'w', pts: edgeW });
+
+  return { points, x0, y0, x1, y1, exposedEdges };
 }
 
 /**
@@ -296,9 +481,142 @@ export function organicEllipsePoints(
 }
 
 /**
+ * Generates a painterly storybook ruffled foliage lobe polygon with soft organic leaf-cluster
+ * perimeter notches (`1-2 du` scallops) so trees & shrubs never read as smooth geometric pills.
+ */
+export function ruffledFoliageLobePoints(
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  seed: number,
+  notchCount = 7,
+  notchDepthRatio = 0.11,
+  segments = 28
+): number[] {
+  const rng = createSeededRng(seed);
+  const p1 = rng() * Math.PI * 2;
+  const p2 = rng() * Math.PI * 2;
+  const p3 = rng() * Math.PI * 2;
+  const asymX = 0.94 + rng() * 0.12;
+  const asymY = 0.94 + rng() * 0.12;
+  const pts: number[] = [];
+
+  for (let i = 0; i < segments; i++) {
+    const a = (i / segments) * Math.PI * 2;
+    const scallop = Math.abs(Math.sin(a * notchCount * 0.5 + p1));
+    const macro = 0.5 * Math.sin(a * 2 + p2) + 0.32 * Math.cos(a * 3 + p3);
+    const mod = 1 + macro * 0.08 - (1 - scallop) * notchDepthRatio;
+    const x = cx + Math.cos(a) * rx * asymX * mod;
+    const y = cy + Math.sin(a) * ry * asymY * mod;
+    pts.push(x, y);
+  }
+  return pts;
+}
+
+/**
+ * Draws an open, tapering painterly interior foliage crease arc (`STROKE_INNER`)
+ * that suggests layered leaf volume without closing into a rigid geometric circle.
+ */
+export function drawTaperingCreaseArc(
+  g: Graphics,
+  x0: number,
+  y0: number,
+  cx: number,
+  cy: number,
+  x1: number,
+  y1: number,
+  color: number,
+  maxWidth = STROKE_INNER * 1.35,
+  alpha = 0.78
+): void {
+  const steps = 6;
+  let px = x0;
+  let py = y0;
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const inv = 1 - t;
+    const nx = inv * inv * x0 + 2 * inv * t * cx + t * t * x1;
+    const ny = inv * inv * y0 + 2 * inv * t * cy + t * t * y1;
+    const midT = (i - 0.5) / steps;
+    const taper = Math.sin(midT * Math.PI); // 0 at tips, 1 at belly
+    const w = Math.max(0.55, maxWidth * (0.28 + 0.72 * taper));
+    g.moveTo(px, py)
+      .lineTo(nx, ny)
+      .stroke({ width: w, color, alpha: alpha * (0.55 + 0.45 * taper), cap: 'round' });
+    px = nx;
+    py = ny;
+  }
+}
+
+/**
+ * Draws a grounded soil/root collar plus 2-4 overlapping grass blades and tiny pebbles
+ * crossing the bottom seam of a trunk, bush, rock, log, post, or chest so it nests into the meadow.
+ */
+export function drawGroundNestingTufts(
+  g: Graphics,
+  cx: number,
+  baseY: number,
+  spanW: number,
+  seed: number,
+  opts: {
+    collarColor?: number;
+    collarAlpha?: number;
+    bladeCount?: number;
+    pebbleCount?: number;
+    bladeScale?: number;
+  } = {}
+): void {
+  const rng = createSeededRng(hashSeed('ground_nest', seed));
+  const {
+    collarColor = 0x3b331f,
+    collarAlpha = 0.34,
+    bladeCount = 3,
+    pebbleCount = 2,
+    bladeScale = 1,
+  } = opts;
+
+  // Soft dark root/earth contact collar breaking the bottom edge
+  if (collarAlpha > 0) {
+    g.ellipse(cx, baseY + 0.5, spanW * 0.46, Math.max(2.2, 2.8 * bladeScale)).fill({
+      color: collarColor,
+      alpha: collarAlpha,
+    });
+  }
+
+  // Overlapping meadow grass tufts crossing in front of the base seam
+  const bladeCols = [0x537332, 0x62853c, 0x739848];
+  for (let i = 0; i < bladeCount; i++) {
+    const frac = bladeCount === 1 ? 0.5 : i / (bladeCount - 1);
+    const gx = cx + (frac - 0.5) * spanW * 0.86 + (rng() - 0.5) * 4;
+    const gy = baseY + 1.2 + (rng() - 0.5) * 2.2;
+    const h = (5.2 + rng() * 3.4) * bladeScale;
+    const lean = (frac - 0.5) * 3.2 + (rng() - 0.5) * 1.8;
+    const col = bladeCols[i % bladeCols.length];
+    g.moveTo(gx, gy)
+      .quadraticCurveTo(gx + lean * 0.4 - 2.2 * bladeScale, gy - h * 0.55, gx + lean - 3.6 * bladeScale, gy - h * 0.85)
+      .moveTo(gx, gy)
+      .quadraticCurveTo(gx + lean * 0.25, gy - h * 0.6, gx + lean * 0.6 + 0.4, gy - h)
+      .moveTo(gx, gy)
+      .quadraticCurveTo(gx + lean * 0.4 + 2.0 * bladeScale, gy - h * 0.5, gx + lean + 3.4 * bladeScale, gy - h * 0.72)
+      .stroke({ width: 1.3 * bladeScale, color: col, alpha: 0.9, cap: 'round' });
+  }
+
+  // Small earth/stone pebbles tucked along base seam
+  for (let i = 0; i < pebbleCount; i++) {
+    const px = cx + (rng() - 0.5) * spanW * 0.85;
+    const py = baseY + 1.0 + (rng() - 0.5) * 2.0;
+    const pr = (1.6 + rng() * 1.4) * bladeScale;
+    g.ellipse(px, py, pr, pr * 0.66)
+      .fill({ color: i % 2 === 0 ? PALETTE.terraceStoneLight : PALETTE.terraceStone, alpha: 0.84 })
+      .stroke({ width: 0.75, color: 0x514c44, alpha: 0.62 });
+  }
+}
+
+/**
  * Subdivides a closed polygon once and introduces subtle hand-drawn organic edge nudges.
  */
-export function organicPolyPoints(rawPts: number[], seed: number, wobble = 0.7): number[] {
+export function jitterPolygon(rawPts: number[], seed: number, wobble = 0.7): number[] {
   const rng = createSeededRng(seed);
   const count = rawPts.length / 2;
   if (count < 3) return rawPts;
@@ -320,18 +638,22 @@ export function organicPolyPoints(rawPts: number[], seed: number, wobble = 0.7):
   return out;
 }
 
+/** Backward-compatible alias for jitterPolygon. */
+export const organicPolyPoints = jitterPolygon;
+
 /**
  * Draws a closed organic variable-width hand-inked contour ribbon along `points`.
- * Replaces rigid uniform `.stroke()` outlines with gently swelling/tapering espresso ink linework.
  */
-export function fillVariableInkContour(
+export function drawVariableOutline(
   g: Graphics,
   points: number[],
   baseWidth = STROKE_OUTER,
   variance = 0.22,
   seed = 1,
   color: number = PALETTE.espressoInk,
-  alpha = 1
+  alpha = 1,
+  bottomTaperY?: number,
+  bottomTaperBand = 7
 ): void {
   const n = Math.floor(points.length / 2);
   if (n < 3 || baseWidth <= 0) return;
@@ -340,7 +662,6 @@ export function fillVariableInkContour(
   const phase1 = rng() * Math.PI * 2;
   const phase2 = rng() * Math.PI * 2;
 
-  // Determine polygon winding (signed area) so outward normal is consistent
   let area2 = 0;
   for (let i = 0; i < n; i++) {
     const x0 = points[i * 2];
@@ -353,6 +674,7 @@ export function fillVariableInkContour(
 
   const outer: number[] = [];
   const inner: number[] = [];
+  const vertVis: number[] = [];
 
   for (let i = 0; i < n; i++) {
     const prevIdx = (i - 1 + n) % n;
@@ -364,7 +686,6 @@ export function fillVariableInkContour(
     const nx = points[nextIdx * 2];
     const ny = points[nextIdx * 2 + 1];
 
-    // Edge normals pointing outward
     const dx1 = cx - px;
     const dy1 = cy - py;
     const l1 = Math.hypot(dx1, dy1) || 1;
@@ -388,40 +709,160 @@ export function fillVariableInkContour(
       by /= bl;
     }
 
-    // Gentle miter limit so acute corners stay clean and organic
     const dot = Math.max(0.55, bx * n1x + by * n1y);
     const miter = Math.min(1.42, 1 / dot);
 
-    // Smoothly varying pen pressure (thicker on bottom-right shadow edges, lighter on top-left lit edges)
     const t = (i / n) * Math.PI * 2;
-    const lightBias = (bx + by) * 0.14; // bottom-right outward normals get subtly heavier ink
+    const lightBias = (bx + by) * 0.14;
     const wave =
       0.58 * Math.sin(t * 2 + phase1) +
       0.28 * Math.cos(t * 3 + phase2) +
       0.14 * Math.sin(t * 5 + phase1 * 1.7);
-    const widthScale = Math.max(0.62, Math.min(1.45, 1 + wave * variance + lightBias));
-    const halfW = baseWidth * 0.5 * widthScale * miter;
+    let widthScale = Math.max(0.62, Math.min(1.45, 1 + wave * variance + lightBias));
 
+    let vis = 1;
+    if (bottomTaperY !== undefined && cy >= bottomTaperY - bottomTaperBand) {
+      // Taper and break bottom-facing silhouette ink smoothly into the terrain seam
+      const depth = Math.max(0, Math.min(1, (cy - (bottomTaperY - bottomTaperBand)) / Math.max(1, bottomTaperBand)));
+      const downwardness = Math.max(0, Math.min(1, (by + 0.15) / 1.15));
+      vis = Math.max(0, 1 - depth * (0.45 + 0.55 * downwardness));
+      widthScale *= 0.25 + 0.75 * vis;
+    }
+    vertVis.push(vis);
+
+    const halfW = baseWidth * 0.5 * widthScale * miter;
     outer.push(cx + bx * halfW, cy + by * halfW);
     inner.push(cx - bx * halfW, cy - by * halfW);
   }
 
-  // Draw clean overlapping ribbon quads so concave corners never self-invert
   for (let i = 0; i < n; i++) {
     const j = (i + 1) % n;
-    const ox0 = outer[i * 2];
-    const oy0 = outer[i * 2 + 1];
-    const ox1 = outer[j * 2];
-    const oy1 = outer[j * 2 + 1];
-    const ix1 = inner[j * 2];
-    const iy1 = inner[j * 2 + 1];
-    const ix0 = inner[i * 2];
-    const iy0 = inner[i * 2 + 1];
-    g.poly([ox0, oy0, ox1, oy1, ix1, iy1, ix0, iy0], true).fill({ color, alpha });
+    const segVis = (vertVis[i] + vertVis[j]) * 0.5;
+    if (segVis <= 0.08) continue;
+    g.poly(
+      [
+        outer[i * 2],
+        outer[i * 2 + 1],
+        outer[j * 2],
+        outer[j * 2 + 1],
+        inner[j * 2],
+        inner[j * 2 + 1],
+        inner[i * 2],
+        inner[i * 2 + 1],
+      ],
+      true
+    ).fill({ color, alpha: alpha * segVis });
   }
 }
 
-/** Computes axis-aligned bounds of a flat polygon point list. */
+/** Backward-compatible alias for drawVariableOutline. */
+export const fillVariableInkContour = drawVariableOutline;
+
+/**
+ * Draws an open variable-width ink stroke strictly along an exposed polyline segment
+ * (used for 4-bit cardinal connected tiles so internal seams stay borderless).
+ */
+export function drawVariableEdgeStroke(
+  g: Graphics,
+  pts: number[],
+  baseWidth: number,
+  color: number,
+  seed: number,
+  alpha = 1
+): void {
+  const count = Math.floor(pts.length / 2);
+  if (count < 2 || baseWidth <= 0) return;
+  const rng = createSeededRng(hashSeed(seed, 53, 89));
+  for (let i = 0; i < count - 1; i++) {
+    const x0 = pts[i * 2];
+    const y0 = pts[i * 2 + 1];
+    const x1 = pts[(i + 1) * 2];
+    const y1 = pts[(i + 1) * 2 + 1];
+    const w = baseWidth * (0.86 + rng() * 0.28);
+    g.moveTo(x0, y0).lineTo(x1, y1).stroke({ width: w, color, alpha, cap: 'round', join: 'round' });
+  }
+}
+
+/**
+ * Draws global top-left warm cream highlight & bottom-right cool slate shadow bands
+ * strictly along a polygon's normal-facing boundary (intended inside a clipped mask).
+ */
+export function drawFormShading(
+  g: Graphics,
+  points: number[],
+  fill: number,
+  opts: {
+    highlightAlpha?: number;
+    shadowAlpha?: number;
+    highlightDepth?: number;
+    shadowDepth?: number;
+  } = {}
+): void {
+  const {
+    highlightAlpha = 0.28,
+    shadowAlpha = 0.24,
+    highlightDepth = 2.4,
+    shadowDepth = 3.6,
+  } = opts;
+  const nVerts = Math.floor(points.length / 2);
+  if (nVerts < 3 || (highlightAlpha <= 0 && shadowAlpha <= 0)) return;
+
+  let area2 = 0;
+  for (let i = 0; i < nVerts; i++) {
+    const x0 = points[i * 2];
+    const y0 = points[i * 2 + 1];
+    const x1 = points[((i + 1) % nVerts) * 2];
+    const y1 = points[((i + 1) % nVerts) * 2 + 1];
+    area2 += x0 * y1 - x1 * y0;
+  }
+  const windingSign = area2 >= 0 ? 1 : -1;
+  const coolShadowCol = mixHex(darkenHex(fill, 0.52), 0x25324e, 0.38);
+
+  for (let i = 0; i < nVerts; i++) {
+    const j = (i + 1) % nVerts;
+    const x0 = points[i * 2];
+    const y0 = points[i * 2 + 1];
+    const x1 = points[j * 2];
+    const y1 = points[j * 2 + 1];
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = (dy / len) * windingSign;
+    const ny = (-dx / len) * windingSign;
+    const lightDot = -(nx + ny) * 0.7071;
+
+    if (highlightAlpha > 0 && lightDot > 0.12) {
+      const strength = Math.min(1, (lightDot - 0.12) / 0.7);
+      g.moveTo(x0, y0)
+        .lineTo(x1, y1)
+        .stroke({
+          width: highlightDepth * 2.1,
+          color: 0xfff5dc,
+          alpha: highlightAlpha * (0.55 + 0.45 * strength),
+          cap: 'round',
+        });
+    } else if (shadowAlpha > 0 && lightDot < -0.1) {
+      const strength = Math.min(1, (-lightDot - 0.1) / 0.72);
+      g.moveTo(x0, y0)
+        .lineTo(x1, y1)
+        .stroke({
+          width: shadowDepth * 3.1,
+          color: coolShadowCol,
+          alpha: shadowAlpha * 0.42 * strength,
+          cap: 'round',
+        });
+      g.moveTo(x0, y0)
+        .lineTo(x1, y1)
+        .stroke({
+          width: shadowDepth * 1.85,
+          color: coolShadowCol,
+          alpha: shadowAlpha * (0.62 + 0.38 * strength),
+          cap: 'round',
+        });
+    }
+  }
+}
+
 function computeBounds(points: number[]): {
   minX: number;
   minY: number;
@@ -448,12 +889,10 @@ function computeBounds(points: number[]): {
 /**
  * Composes a complete hand-crafted vector shape onto `parent`:
  * 1. Base fill polygon.
- * 2. Clipped surface wash (seeded UV offset, smooth or rough) strictly inside the silhouette.
- * 3. Clipped global top-left warm highlight rim + bottom-right cool-tinted shadow band.
- * 4. Optional delicate pen hatching strictly inside the rough material's bottom-right shadow zone.
- * 5. Optional Tier 2 interior details + top-level variable-width espresso ink contour.
+ * 2. Clipped surface wash (seeded UV offset) + directional top-left form shading + optional pen hatching.
+ * 3. Optional Tier 2 interior details + top-level variable-width espresso ink contour.
  */
-export function addCraftShape(
+export function drawWashedShape(
   parent: Container,
   washLib: SurfaceWashLibrary,
   opts: CraftShapeOptions
@@ -475,6 +914,8 @@ export function addCraftShape(
     contourWidth = STROKE_OUTER,
     contourVariance = finish === 'rough' ? 0.3 : 0.16,
     contourColor = PALETTE.espressoInk,
+    bottomTaperY,
+    bottomTaperBand = 7,
     drawClippedDetails,
     drawInnerDetails,
   } = opts;
@@ -482,19 +923,16 @@ export function addCraftShape(
   const bounds = computeBounds(points);
   const rng = createSeededRng(hashSeed(seed, 19, 47));
 
-  // 1. Base silhouette fill
   const baseFill = new Graphics();
   baseFill.poly(points, true).fill(fill);
   parent.addChild(baseFill);
 
-  // 2. Clipped interior group (surface wash + directional top-left lighting + shadow hatching + clipped details)
   const clippedGroup = new Container();
   const maskG = new Graphics();
   maskG.poly(points, true).fill(0xffffff);
   clippedGroup.addChild(maskG);
   clippedGroup.mask = maskG;
 
-  // 2a. Procedural surface wash with per-seed UV offset so adjacent tiles never repeat blotches
   if (finish !== 'none') {
     const washTex = finish === 'rough' ? washLib.rough : washLib.smooth;
     const washSprite = new TilingSprite({
@@ -508,74 +946,15 @@ export function addCraftShape(
     clippedGroup.addChild(washSprite);
   }
 
-  // 2b. Global Top-Left Lighting: normal-directed warm cream rim & cool slate shadow inside clippedGroup
-  // Using clipped normal-directed strokes avoids polygon .cut() earcut artifacts on organic silhouettes.
   const lightG = new Graphics();
-  const nVerts = Math.floor(points.length / 2);
-  if (nVerts >= 3 && (highlightAlpha > 0 || shadowAlpha > 0)) {
-    let area2 = 0;
-    for (let i = 0; i < nVerts; i++) {
-      const x0 = points[i * 2];
-      const y0 = points[i * 2 + 1];
-      const x1 = points[((i + 1) % nVerts) * 2];
-      const y1 = points[((i + 1) % nVerts) * 2 + 1];
-      area2 += x0 * y1 - x1 * y0;
-    }
-    const windingSign = area2 >= 0 ? 1 : -1;
-    const coolShadowCol = mixHex(darkenHex(fill, 0.52), 0x25324e, 0.38);
-
-    for (let i = 0; i < nVerts; i++) {
-      const j = (i + 1) % nVerts;
-      const x0 = points[i * 2];
-      const y0 = points[i * 2 + 1];
-      const x1 = points[j * 2];
-      const y1 = points[j * 2 + 1];
-      const dx = x1 - x0;
-      const dy = y1 - y0;
-      const len = Math.hypot(dx, dy) || 1;
-      const nx = (dy / len) * windingSign;
-      const ny = (-dx / len) * windingSign;
-      // Dot against top-left light vector (-0.707, -0.707)
-      const lightDot = -(nx + ny) * 0.7071;
-
-      if (highlightAlpha > 0 && lightDot > 0.12) {
-        const strength = Math.min(1, (lightDot - 0.12) / 0.7);
-        lightG
-          .moveTo(x0, y0)
-          .lineTo(x1, y1)
-          .stroke({
-            width: highlightDepth * 2.1,
-            color: 0xfff5dc,
-            alpha: highlightAlpha * (0.55 + 0.45 * strength),
-            cap: 'round',
-          });
-      } else if (shadowAlpha > 0 && lightDot < -0.1) {
-        const strength = Math.min(1, (-lightDot - 0.1) / 0.72);
-        // Wide soft ambient falloff + tighter grounded core shadow band
-        lightG
-          .moveTo(x0, y0)
-          .lineTo(x1, y1)
-          .stroke({
-            width: shadowDepth * 3.1,
-            color: coolShadowCol,
-            alpha: shadowAlpha * 0.42 * strength,
-            cap: 'round',
-          });
-        lightG
-          .moveTo(x0, y0)
-          .lineTo(x1, y1)
-          .stroke({
-            width: shadowDepth * 1.85,
-            color: coolShadowCol,
-            alpha: shadowAlpha * (0.62 + 0.38 * strength),
-            cap: 'round',
-          });
-      }
-    }
-  }
+  drawFormShading(lightG, points, fill, {
+    highlightAlpha,
+    shadowAlpha,
+    highlightDepth,
+    shadowDepth,
+  });
   clippedGroup.addChild(lightG);
 
-  // 2c. Delicate pen hatching strictly within the bottom-right shadow region of rough/shaded shapes
   if (hatch) {
     const hatchG = new Graphics();
     const cx = bounds.minX + bounds.w * 0.52;
@@ -605,7 +984,6 @@ export function addCraftShape(
     clippedGroup.addChild(hatchG);
   }
 
-  // 2d. Optional clipped interior Tier 2 details
   if (drawClippedDetails) {
     const detailG = new Graphics();
     drawClippedDetails(detailG);
@@ -614,25 +992,35 @@ export function addCraftShape(
 
   parent.addChild(clippedGroup);
 
-  // 3. Optional unclipped interior details (e.g., trim, hardware, moss overlapping edge)
   if (drawInnerDetails) {
     const innerG = new Graphics();
     drawInnerDetails(innerG);
     parent.addChild(innerG);
   }
 
-  // 4. Organic variable-width ink silhouette contour
   if (contourWidth > 0) {
     const inkG = new Graphics();
-    fillVariableInkContour(inkG, points, contourWidth, contourVariance, seed + 101, contourColor);
+    drawVariableOutline(
+      inkG,
+      points,
+      contourWidth,
+      contourVariance,
+      seed + 101,
+      contourColor,
+      1,
+      bottomTaperY,
+      bottomTaperBand
+    );
     parent.addChild(inkG);
   }
 }
 
+/** Backward-compatible alias for drawWashedShape. */
+export const addCraftShape = drawWashedShape;
+
 /**
- * Bakes any composed Container (with clipped washes, lighting, hatching, and variable ink contours)
- * at true 2x HiDPI resolution (`128px` per `64px` logical tile), then immediately destroys all
- * temporary child Graphics/masks while keeping the shared SurfaceWashLibrary textures intact.
+ * Bakes any composed Container at true 2x HiDPI resolution (`128px` per `64px` logical tile),
+ * immediately destroying all temporary child Graphics/masks while keeping shared wash textures intact.
  */
 export function bakeCraftContainer(
   renderer: Renderer,
@@ -649,7 +1037,28 @@ export function bakeCraftContainer(
     antialias: true,
     frame: new Rectangle(0, 0, logicalW * HIDPI_SPRITE_SCALE, logicalH * HIDPI_SPRITE_SCALE),
   });
-  // Crucial: destroy temporary child Graphics, TilingSprites, and masks without destroying shared wash textures!
   wrapper.destroy({ children: true, texture: false });
+  return tex;
+}
+
+/**
+ * Bakes a single Graphics instance at 2x HiDPI and immediately destroys the temporary Graphics wrapper.
+ */
+export function bakeHiDPI(
+  renderer: Renderer,
+  g: Graphics,
+  logicalW: number,
+  logicalH: number
+): Texture {
+  const wrapper = new Container();
+  g.scale.set(HIDPI_SPRITE_SCALE, HIDPI_SPRITE_SCALE);
+  wrapper.addChild(g);
+  const tex = renderer.generateTexture({
+    target: wrapper,
+    resolution: 1,
+    antialias: true,
+    frame: new Rectangle(0, 0, logicalW * HIDPI_SPRITE_SCALE, logicalH * HIDPI_SPRITE_SCALE),
+  });
+  wrapper.destroy({ children: true });
   return tex;
 }

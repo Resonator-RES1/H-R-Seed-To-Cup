@@ -46,13 +46,21 @@ import {
   resolveMovement,
   stepFarmerLocomotion,
 } from './simulation';
+import { computeCardinalMask } from './art/scaleBudget';
 import {
   SpriteRegistry,
   createSpriteRegistry,
   destroySpriteRegistry,
+  getConnectedFenceTexture,
+  getDryingRackVariantTexture,
   getVariantTexture,
 } from './spriteRegistry';
-import { buildOrganicBackLayer } from './terrainRenderer';
+import { DryingRackVisualState } from './art/categories/props';
+import {
+  WORLD_TOP_BLEED_PX,
+  buildOrganicBackLayer,
+  syncDynamicGroundLayer,
+} from './terrainRenderer';
 import {
   CAFFEINATED_SPEED_MULTIPLIER,
   DEFAULT_ZOOM,
@@ -135,8 +143,7 @@ export class FarmStage {
   private backLayer = new Container();
   private waterAnimLayer = new Graphics();
   private terrainLayer = new Container();
-  private placedPathContainer = new Container();
-  private soilContainer = new Container();
+  private groundSurfaceLayer = new Container();
   private shadowContainer = new Container();
   private cursorLayer = new Graphics();
   private entityLayer = new Container();
@@ -146,19 +153,17 @@ export class FarmStage {
   private placementGhostFrame = new Graphics();
   private placementGhostSprite!: Sprite;
 
-  // Cached dynamic sprites & shadows keyed by "tx,ty" or placed object id
-  private soilSprites = new Map<string, Sprite>();
+  // Cached dynamic sprites & two-part directional shadows keyed by "tx,ty" or placed object id
   private cropSprites = new Map<string, Sprite>();
-  private cropShadows = new Map<string, Sprite>();
+  private cropShadows = new Map<string, Container>();
   private clutterSprites = new Map<string, Sprite>();
-  private clutterShadows = new Map<string, Sprite>();
-  private placedPathSprites = new Map<string, Sprite>();
+  private clutterShadows = new Map<string, Container>();
   private placedEntitySprites = new Map<string, Sprite>();
-  private placedEntityShadows = new Map<string, Sprite[]>();
+  private placedEntityShadows = new Map<string, Container[]>();
   private placedRackBadges = new Map<string, Sprite>();
   private staticEntitySprites: Sprite[] = [];
   private staticFrontSprites: Sprite[] = [];
-  private staticShadowSprites: Sprite[] = [];
+  private staticShadowSprites: Container[] = [];
   private treeCanopySways: SwayEntry[] = [];
   private cropSways = new Map<string, SwayEntry>();
   private activeBounces: BounceAnim[] = [];
@@ -174,7 +179,8 @@ export class FarmStage {
 
   // Player state (strictly in World Space, decoupled from zoom & DPR)
   private farmerRig!: FarmerRig;
-  private farmerShadow!: Sprite;
+  private farmerShadowCore!: Sprite;
+  private farmerShadowCast!: Sprite;
   private playerX = tileCenterToWorld(this.landmarks.spawnTile.tx, this.landmarks.spawnTile.ty).x;
   private playerY =
     tileCenterToWorld(this.landmarks.spawnTile.tx, this.landmarks.spawnTile.ty).y + 12;
@@ -275,8 +281,7 @@ export class FarmStage {
     this.entityLayer.sortableChildren = true;
     this.frontLayer.sortableChildren = true;
     this.terrainLayer.addChild(
-      this.placedPathContainer,
-      this.soilContainer,
+      this.groundSurfaceLayer,
       this.shadowContainer,
       this.atmosphere.rainRippleLayer,
       this.cursorLayer
@@ -319,6 +324,7 @@ export class FarmStage {
     this.syncTilesFromStore(store.tiles);
     this.syncDryingRackVisual(store.dryingRack, store.inventory.upgrades.coveredDryingShed);
     this.syncPlacedObjects(store.placedObjects, store.extraDryingRacks);
+    syncDynamicGroundLayer(this.groundSurfaceLayer, store.tiles, store.placedObjects, this.registry);
 
     // Center camera initially on player in World Space
     this.camX = this.playerX;
@@ -338,9 +344,11 @@ export class FarmStage {
     let prevWeather = store.weather;
     let prevPhase = store.gamePhase;
     this.unsubscribeStore = useGameStore.subscribe((next) => {
+      let groundDirty = false;
       if (next.tiles !== prevTiles) {
         prevTiles = next.tiles;
         this.syncTilesFromStore(next.tiles);
+        groundDirty = true;
       }
       if (
         next.dryingRack !== prevRack ||
@@ -351,9 +359,14 @@ export class FarmStage {
         this.syncDryingRackVisual(next.dryingRack, prevShed);
       }
       if (next.placedObjects !== prevPlaced || next.extraDryingRacks !== prevExtraRacks) {
+        const placedChanged = next.placedObjects !== prevPlaced;
         prevPlaced = next.placedObjects;
         prevExtraRacks = next.extraDryingRacks;
         this.syncPlacedObjects(next.placedObjects, next.extraDryingRacks);
+        if (placedChanged) groundDirty = true;
+      }
+      if (groundDirty) {
+        syncDynamicGroundLayer(this.groundSurfaceLayer, next.tiles, next.placedObjects, this.registry);
       }
       if (next.zoom !== prevZoom) {
         prevZoom = next.zoom;
@@ -383,17 +396,74 @@ export class FarmStage {
   }
 
   /**
-   * Helper creating a tightened ground contact shadow in Layer 2 (`terrainLayer`).
-   * Scales the 2x HiDPI shadow_ellipse (128x64 logical -> 256x128 baked) cleanly to exact footprint size.
+   * Creates a two-part directional ground shadow in Layer 2 (`terrainLayer`):
+   * 1. Soft Cast Shadow Lobe (`shadow_cast_lobe`, alpha ~0.18) shifted down-and-right (`castOx, castOy`)
+   *    consistent with our top-left global light source.
+   * 2. Tight Ambient Occlusion Core (`shadow_ao_core`, alpha ~0.35) tucked directly beneath base footprint.
+   * Both textures share 128x64 logical (rx=56, ry=22) baked at 2x HiDPI.
    */
-  private createContactShadow(wx: number, wy: number, rx: number, ry: number): Sprite {
-    const s = new Sprite(this.registry.shadow_ellipse);
-    s.anchor.set(0.5, 0.5);
-    s.position.set(wx, wy);
-    // shadow_ellipse base outer ellipse is rx=56, ry=22 in logical coords (baked at 2x HiDPI)
-    s.scale.set((rx / 56) * WORLD_SPRITE_SCALE, (ry / 22) * WORLD_SPRITE_SCALE);
-    this.shadowContainer.addChild(s);
-    return s;
+  private createDirectionalGroundShadow(
+    wx: number,
+    wy: number,
+    rx: number,
+    ry: number,
+    castOx = 9,
+    castOy = 4.5,
+    castScaleX = 1.28,
+    castScaleY = 1.22
+  ): Container {
+    const group = new Container();
+    group.position.set(wx, wy);
+
+    const cast = new Sprite(this.registry.shadow_cast_lobe);
+    cast.anchor.set(0.5, 0.5);
+    cast.position.set(castOx, castOy);
+    cast.scale.set(
+      ((rx * castScaleX) / 56) * WORLD_SPRITE_SCALE,
+      ((ry * castScaleY) / 22) * WORLD_SPRITE_SCALE
+    );
+
+    const core = new Sprite(this.registry.shadow_ao_core);
+    core.anchor.set(0.5, 0.5);
+    core.scale.set((rx / 56) * WORLD_SPRITE_SCALE, (ry / 22) * WORLD_SPRITE_SCALE);
+
+    group.addChild(cast, core);
+    this.shadowContainer.addChild(group);
+    return group;
+  }
+
+  /** Updates an existing directional ground shadow container in-place (zero allocations). */
+  private updateDirectionalGroundShadow(
+    group: Container,
+    rx: number,
+    ry: number,
+    castOx: number,
+    castOy: number,
+    castScaleX = 1.28,
+    castScaleY = 1.22
+  ): void {
+    const cast = group.children[0] as Sprite | undefined;
+    const core = group.children[1] as Sprite | undefined;
+    if (cast) {
+      cast.position.set(castOx, castOy);
+      cast.scale.set(
+        ((rx * castScaleX) / 56) * WORLD_SPRITE_SCALE,
+        ((ry * castScaleY) / 22) * WORLD_SPRITE_SCALE
+      );
+    }
+    if (core) {
+      core.scale.set((rx / 56) * WORLD_SPRITE_SCALE, (ry / 22) * WORLD_SPRITE_SCALE);
+    }
+  }
+
+  private resolveRackVisualState(rack: DryingRackState): DryingRackVisualState {
+    if (rack.status === 'ready') return 'ready';
+    if (rack.status === 'drying') {
+      if (rack.varietal === 'geisha') return 'drying_geisha';
+      if (rack.varietal === 'bourbon') return 'drying_bourbon';
+      return 'drying';
+    }
+    return 'empty';
   }
 
   private buildStaticProps(): void {
@@ -403,7 +473,7 @@ export class FarmStage {
 
     for (const s of this.staticEntitySprites) s.destroy();
     for (const s of this.staticFrontSprites) s.destroy();
-    for (const s of this.staticShadowSprites) s.destroy();
+    for (const s of this.staticShadowSprites) s.destroy({ children: true });
     this.staticEntitySprites = [];
     this.staticFrontSprites = [];
     this.staticShadowSprites = [];
@@ -428,8 +498,10 @@ export class FarmStage {
           const px = (tx + 0.5) * TILE_SIZE + 6;
           const py = (ty + 1) * TILE_SIZE + 10;
 
-          // Grounded contact shadow in terrainLayer
-          this.staticShadowSprites.push(this.createContactShadow(px + 2, py - 14, 92, 16));
+          // Two-part directional ground shadow in terrainLayer anchoring 70 du Cabin
+          this.staticShadowSprites.push(
+            this.createDirectionalGroundShadow(px + 2, py - 14, 110, 19, 16, 8, 1.14, 1.28)
+          );
 
           // Lower walls, door & porch in entityLayer with sortTileOffset (-1.0)
           const base = new Sprite(this.registry.cabin_base);
@@ -452,7 +524,9 @@ export class FarmStage {
           const px = (tx + 1) * TILE_SIZE;
           const py = (ty + 1) * TILE_SIZE + 4;
 
-          this.staticShadowSprites.push(this.createContactShadow(px + 2, py - 10, 44, 11));
+          this.staticShadowSprites.push(
+            this.createDirectionalGroundShadow(px + 2, py - 10, 44, 11, 13, 6.5, 1.26, 1.25)
+          );
 
           const s = new Sprite(this.registry.roaster);
           s.anchor.set(0.5, 1.0);
@@ -466,15 +540,18 @@ export class FarmStage {
           const px = (tx + 1) * TILE_SIZE;
           const py = (ty + 1) * TILE_SIZE + 4;
 
-          // Tightened individual contact shadows strictly under the 4 wooden legs
+          // Elevated table cast shadow + tight AO cores beneath the 4 wooden legs
           this.staticShadowSprites.push(
-            this.createContactShadow(px - 47, py - 10, 10, 4.5),
-            this.createContactShadow(px + 47, py - 10, 10, 4.5),
-            this.createContactShadow(px - 39, py - 18, 8, 3.6),
-            this.createContactShadow(px + 39, py - 18, 8, 3.6)
+            this.createDirectionalGroundShadow(px, py - 14, 46, 9, 14, 7, 1.28, 1.32),
+            this.createDirectionalGroundShadow(px - 47, py - 10, 10, 4.5, 6, 3, 1.2, 1.15),
+            this.createDirectionalGroundShadow(px + 47, py - 10, 10, 4.5, 6, 3, 1.2, 1.15),
+            this.createDirectionalGroundShadow(px - 39, py - 18, 8, 3.6, 5, 2.5, 1.18, 1.15),
+            this.createDirectionalGroundShadow(px + 39, py - 18, 8, 3.6, 5, 2.5, 1.18, 1.15)
           );
 
-          const base = new Sprite(this.registry.drying_rack_empty);
+          const base = new Sprite(
+            getDryingRackVariantTexture(this.registry, 'empty', tx, ty)
+          );
           base.anchor.set(0.5, 1.0);
           base.scale.set(WORLD_SPRITE_SCALE);
           base.position.set(px, py);
@@ -504,9 +581,16 @@ export class FarmStage {
         } else if (tile.prop === 'fence_v') {
           const px = (tx + 0.5) * TILE_SIZE;
           const py = (ty + 1) * TILE_SIZE - 2;
-          this.staticShadowSprites.push(this.createContactShadow(px, py - 4, 11, 4.5));
+          this.staticShadowSprites.push(
+            this.createDirectionalGroundShadow(px, py - 4, 12, 4.8, 8.5, 4.2, 1.24, 1.2)
+          );
 
-          const s = new Sprite(this.registry.fence);
+          const fenceMask = computeCardinalMask(
+            tx,
+            ty,
+            (nx, ny) => ny >= 0 && ny < rows && nx >= 0 && nx < cols && tiles[ny][nx].prop === 'fence_v'
+          );
+          const s = new Sprite(getConnectedFenceTexture(this.registry, fenceMask, tx, ty));
           s.anchor.set(0.5, 1.0);
           s.scale.set(WORLD_SPRITE_SCALE);
           s.position.set(px, py);
@@ -516,7 +600,9 @@ export class FarmStage {
         } else if (tile.prop === 'signpost') {
           const px = (tx + 0.5) * TILE_SIZE;
           const py = (ty + 1) * TILE_SIZE - 2;
-          this.staticShadowSprites.push(this.createContactShadow(px, py - 4, 14, 5));
+          this.staticShadowSprites.push(
+            this.createDirectionalGroundShadow(px, py - 4, 14, 5, 10, 5, 1.28, 1.22)
+          );
 
           const s = new Sprite(this.registry.signpost);
           s.anchor.set(0.5, 1.0);
@@ -533,11 +619,20 @@ export class FarmStage {
           const sy = WORLD_SPRITE_SCALE * v.scaleFactor;
 
           this.staticShadowSprites.push(
-            this.createContactShadow(px, py - 6, 26 * v.scaleFactor, 9 * v.scaleFactor)
+            this.createDirectionalGroundShadow(
+              px,
+              py - 6,
+              36 * v.scaleFactor,
+              12 * v.scaleFactor,
+              16 * v.scaleFactor,
+              8 * v.scaleFactor,
+              1.36,
+              1.32
+            )
           );
 
-          // Trunk sorts in entityLayer; upper evergreen canopy floats cleanly in frontLayer!
-          const trunk = new Sprite(this.registry.pine_tree_trunk);
+          // 4-variant flared-root trunk sorts in entityLayer; towering 56 du canopy floats in frontLayer
+          const trunk = new Sprite(getVariantTexture(this.registry, 'pine_tree_trunk', tx, ty, 29));
           trunk.anchor.set(0.5, 1.0);
           trunk.scale.set(sx, sy);
           trunk.position.set(px, py);
@@ -567,10 +662,19 @@ export class FarmStage {
           const sy = WORLD_SPRITE_SCALE * v.scaleFactor;
 
           this.staticShadowSprites.push(
-            this.createContactShadow(px, py - 6, 25 * v.scaleFactor, 8.5 * v.scaleFactor)
+            this.createDirectionalGroundShadow(
+              px,
+              py - 6,
+              38 * v.scaleFactor,
+              13 * v.scaleFactor,
+              16 * v.scaleFactor,
+              8 * v.scaleFactor,
+              1.36,
+              1.32
+            )
           );
 
-          const trunk = new Sprite(this.registry.canopy_tree_trunk);
+          const trunk = new Sprite(getVariantTexture(this.registry, 'canopy_tree_trunk', tx, ty, 37));
           trunk.anchor.set(0.5, 1.0);
           trunk.scale.set(sx, sy);
           trunk.position.set(px, py);
@@ -598,7 +702,16 @@ export class FarmStage {
           const v = getTileVariation(tx, ty, { allowFlip: true, scaleSpread: 0.07, salt: 31 });
 
           this.staticShadowSprites.push(
-            this.createContactShadow(px, py - 6, 19 * v.scaleFactor, 6.5 * v.scaleFactor)
+            this.createDirectionalGroundShadow(
+              px,
+              py - 6,
+              24 * v.scaleFactor,
+              8 * v.scaleFactor,
+              10 * v.scaleFactor,
+              5 * v.scaleFactor,
+              1.28,
+              1.24
+            )
           );
 
           const s = new Sprite(getVariantTexture(this.registry, 'bush', tx, ty, 43));
@@ -631,6 +744,7 @@ export class FarmStage {
   }
 
   private syncDryingRackVisual(rack: DryingRackState, coveredShed = false): void {
+    const rackAnchor = this.landmarks.dryingRackAnchor;
     if (this.dryingRackSprite) {
       if (coveredShed) {
         this.dryingRackSprite.texture =
@@ -644,31 +758,33 @@ export class FarmStage {
                   : this.registry.drying_shed_base_drying
               : this.registry.drying_shed_base_empty;
       } else {
-        this.dryingRackSprite.texture =
-          rack.status === 'ready'
-            ? this.registry.drying_rack_ready
-            : rack.status === 'drying'
-              ? rack.varietal === 'geisha'
-                ? this.registry.drying_rack_drying_geisha
-                : rack.varietal === 'bourbon'
-                  ? this.registry.drying_rack_drying_bourbon
-                  : this.registry.drying_rack_drying
-              : this.registry.drying_rack_empty;
+        this.dryingRackSprite.texture = getDryingRackVariantTexture(
+          this.registry,
+          this.resolveRackVisualState(rack),
+          rackAnchor.tx,
+          rackAnchor.ty
+        );
       }
     }
     if (this.dryingShedRoofSprite) {
       this.dryingShedRoofSprite.visible = coveredShed;
     }
     if (this.readyBadgeSprite) {
+      const basePy = (rackAnchor.ty + 1) * TILE_SIZE + 4;
+      this.readyBadgeSprite.y = coveredShed ? basePy - 166 : basePy - 84;
       this.readyBadgeSprite.visible = rack.status === 'ready';
     }
   }
 
   private initFarmer(): void {
-    // Tightened contact shadow in terrainLayer follows Farmer ground position (never floats)
-    this.farmerShadow = this.createContactShadow(this.playerX, this.playerY - 1, 16, 5.5);
+    // Two-part directional ground shadow in terrainLayer pinned beneath 25x13 du Farmer
+    this.farmerShadowCast = new Sprite(this.registry.shadow_cast_lobe);
+    this.farmerShadowCast.anchor.set(0.5, 0.5);
+    this.farmerShadowCore = new Sprite(this.registry.shadow_ao_core);
+    this.farmerShadowCore.anchor.set(0.5, 0.5);
+    this.shadowContainer.addChild(this.farmerShadowCast, this.farmerShadowCore);
 
-    this.farmerRig = new FarmerRig(this.registry, this.farmerShadow);
+    this.farmerRig = new FarmerRig(this.registry, this.farmerShadowCore, this.farmerShadowCast);
     this.farmerRig.update(
       this.playerX,
       this.playerY,
@@ -730,7 +846,6 @@ export class FarmStage {
   }
 
   private syncTilesFromStore(tiles: TileData[][]): void {
-    const activeSoilKeys = new Set<string>();
     const activeCropKeys = new Set<string>();
     const activeClutterKeys = new Set<string>();
     const rows = tiles.length;
@@ -741,30 +856,7 @@ export class FarmStage {
         const tile = tiles[ty][tx];
         const key = `${tx},${ty}`;
 
-        // 1. Flat tilled soil sprites in terrainLayer (3 deterministic variants, 2x HiDPI scaled to 0.5)
-        if (tile.soil !== 'none') {
-          activeSoilKeys.add(key);
-          const tex = getVariantTexture(
-            this.registry,
-            tile.soil === 'wet' ? 'soil_wet' : 'soil_dry',
-            tx,
-            ty,
-            13
-          );
-          let sprite = this.soilSprites.get(key);
-          if (!sprite) {
-            sprite = new Sprite(tex);
-            sprite.anchor.set(0.5, 0.5);
-            sprite.scale.set(WORLD_SPRITE_SCALE);
-            sprite.position.set((tx + 0.5) * TILE_SIZE, (ty + 0.5) * TILE_SIZE);
-            this.soilContainer.addChild(sprite);
-            this.soilSprites.set(key, sprite);
-          } else if (sprite.texture !== tex) {
-            sprite.texture = tex;
-          }
-        }
-
-        // 2. Coffee crop sprites in entityLayer with 3 deterministic foliage/berry variants & ±6% scale
+        // 1. Coffee crop sprites in entityLayer (waist-high 4-12 du rows, 3 variants, ±6% scale)
         if (tile.cropStage !== null) {
           activeCropKeys.add(key);
           const cropBaseKey =
@@ -810,29 +902,38 @@ export class FarmStage {
             sprite.skew.x = 0;
           }
 
-          // Tightened ground contact shadow matching current crop stage
-          const shadowRx =
-            tile.cropStage === 0 ? 9 : tile.cropStage === 1 ? 15 : 21;
-          const shadowRy =
-            tile.cropStage === 0 ? 3.4 : tile.cropStage === 1 ? 5.2 : 7;
+          // Two-part directional ground shadow scaling smoothly with crop stage (4-12 du)
+          const shadowRx = tile.cropStage === 0 ? 8 : tile.cropStage === 1 ? 12 : 17;
+          const shadowRy = tile.cropStage === 0 ? 3.2 : tile.cropStage === 1 ? 4.5 : 5.8;
+          const castOx = (tile.cropStage === 0 ? 4.5 : tile.cropStage === 1 ? 6.5 : 8.5) * v.scaleFactor;
+          const castOy = (tile.cropStage === 0 ? 2.2 : tile.cropStage === 1 ? 3.2 : 4.2) * v.scaleFactor;
           let shadow = this.cropShadows.get(key);
           if (!shadow) {
-            shadow = this.createContactShadow(
+            shadow = this.createDirectionalGroundShadow(
               px,
               py - 6,
               shadowRx * v.scaleFactor,
-              shadowRy * v.scaleFactor
+              shadowRy * v.scaleFactor,
+              castOx,
+              castOy,
+              1.25,
+              1.2
             );
             this.cropShadows.set(key, shadow);
           } else {
-            shadow.scale.set(
-              ((shadowRx * v.scaleFactor) / 56) * WORLD_SPRITE_SCALE,
-              ((shadowRy * v.scaleFactor) / 22) * WORLD_SPRITE_SCALE
+            this.updateDirectionalGroundShadow(
+              shadow,
+              shadowRx * v.scaleFactor,
+              shadowRy * v.scaleFactor,
+              castOx,
+              castOy,
+              1.25,
+              1.2
             );
           }
         }
 
-        // 3. Clearable clutter sprites in entityLayer with 3 deterministic variants, flip & ±7% scale
+        // 3. Clearable clutter sprites in entityLayer with 4 deterministic variants, flip & ±7% scale
         if (tile.clutter !== 'none') {
           activeClutterKeys.add(key);
           const tex = getVariantTexture(this.registry, tile.clutter, tx, ty, 31);
@@ -859,11 +960,15 @@ export class FarmStage {
           if (!this.clutterShadows.has(key)) {
             const rx = tile.clutter === 'log' ? 24 : tile.clutter === 'boulder' ? 21 : 14;
             const ry = tile.clutter === 'log' ? 6.5 : tile.clutter === 'boulder' ? 6.5 : 4.5;
-            const sh = this.createContactShadow(
+            const castOx = (tile.clutter === 'weed' ? 6.5 : 9.2) * v.scaleFactor;
+            const castOy = (tile.clutter === 'weed' ? 3.2 : 4.5) * v.scaleFactor;
+            const sh = this.createDirectionalGroundShadow(
               px,
               py - 8,
               rx * v.scaleFactor,
-              ry * v.scaleFactor
+              ry * v.scaleFactor,
+              castOx,
+              castOy
             );
             this.clutterShadows.set(key, sh);
           }
@@ -871,13 +976,7 @@ export class FarmStage {
       }
     }
 
-    // Cleanup cleared soil, crops, clutter & their contact shadows
-    for (const [k, s] of this.soilSprites) {
-      if (!activeSoilKeys.has(k)) {
-        s.destroy();
-        this.soilSprites.delete(k);
-      }
-    }
+    // Cleanup cleared crops, clutter & their directional ground shadows
     for (const [k, s] of this.cropSprites) {
       if (!activeCropKeys.has(k)) {
         s.destroy();
@@ -887,7 +986,7 @@ export class FarmStage {
     }
     for (const [k, s] of this.cropShadows) {
       if (!activeCropKeys.has(k)) {
-        s.destroy();
+        s.destroy({ children: true });
         this.cropShadows.delete(k);
       }
     }
@@ -899,7 +998,7 @@ export class FarmStage {
     }
     for (const [k, s] of this.clutterShadows) {
       if (!activeClutterKeys.has(k)) {
-        s.destroy();
+        s.destroy({ children: true });
         this.clutterShadows.delete(k);
       }
     }
@@ -909,21 +1008,12 @@ export class FarmStage {
     placedObjects: PlacedObject[],
     extraDryingRacks: Record<string, DryingRackState>
   ): void {
-    const activePathIds = new Set<string>();
     const activeEntityIds = new Set<string>();
     const activeBadgeIds = new Set<string>();
 
     for (const obj of placedObjects) {
       if (obj.kind === 'stone_path') {
-        activePathIds.add(obj.id);
-        if (!this.placedPathSprites.has(obj.id)) {
-          const s = new Sprite(getVariantTexture(this.registry, 'stone_path', obj.tx, obj.ty, 59));
-          s.anchor.set(0.5, 0.5);
-          s.scale.set(WORLD_SPRITE_SCALE);
-          s.position.set((obj.tx + 0.5) * TILE_SIZE, (obj.ty + 0.5) * TILE_SIZE);
-          this.placedPathContainer.addChild(s);
-          this.placedPathSprites.set(obj.id, s);
-        }
+        // Rendered inside cached groundSurfaceLayer via 8-bit connected cobblestone textures
         continue;
       }
 
@@ -933,7 +1023,9 @@ export class FarmStage {
         const px = (obj.tx + 0.5) * TILE_SIZE;
         const py = (obj.ty + 1) * TILE_SIZE - 4;
         if (!this.placedEntitySprites.has(obj.id)) {
-          const s = new Sprite(this.registry.storage_chest);
+          const s = new Sprite(
+            getVariantTexture(this.registry, 'storage_chest', obj.tx, obj.ty, 59)
+          );
           s.anchor.set(0.5, 1.0);
           s.scale.set(WORLD_SPRITE_SCALE);
           s.position.set(px, py);
@@ -941,7 +1033,7 @@ export class FarmStage {
           this.entityLayer.addChild(s);
           this.placedEntitySprites.set(obj.id, s);
 
-          const sh = this.createContactShadow(px, py - 6, 24, 7.5);
+          const sh = this.createDirectionalGroundShadow(px, py - 6, 24, 7.5, 10, 5);
           this.placedEntityShadows.set(obj.id, [sh]);
         }
       } else if (obj.kind === 'extra_drying_rack') {
@@ -953,16 +1045,12 @@ export class FarmStage {
           varietal: 'arabica',
           daysRemaining: 0,
         };
-        const tex =
-          rack.status === 'ready'
-            ? this.registry.drying_rack_ready
-            : rack.status === 'drying'
-              ? rack.varietal === 'geisha'
-                ? this.registry.drying_rack_drying_geisha
-                : rack.varietal === 'bourbon'
-                  ? this.registry.drying_rack_drying_bourbon
-                  : this.registry.drying_rack_drying
-              : this.registry.drying_rack_empty;
+        const tex = getDryingRackVariantTexture(
+          this.registry,
+          this.resolveRackVisualState(rack),
+          obj.tx,
+          obj.ty
+        );
 
         let sprite = this.placedEntitySprites.get(obj.id);
         if (!sprite) {
@@ -975,10 +1063,11 @@ export class FarmStage {
           this.placedEntitySprites.set(obj.id, sprite);
 
           const shadows = [
-            this.createContactShadow(px - 47, py - 10, 10, 4.5),
-            this.createContactShadow(px + 47, py - 10, 10, 4.5),
-            this.createContactShadow(px - 39, py - 18, 8, 3.6),
-            this.createContactShadow(px + 39, py - 18, 8, 3.6),
+            this.createDirectionalGroundShadow(px, py - 14, 46, 9, 14, 7, 1.28, 1.32),
+            this.createDirectionalGroundShadow(px - 47, py - 10, 10, 4.5, 6, 3, 1.2, 1.15),
+            this.createDirectionalGroundShadow(px + 47, py - 10, 10, 4.5, 6, 3, 1.2, 1.15),
+            this.createDirectionalGroundShadow(px - 39, py - 18, 8, 3.6, 5, 2.5, 1.18, 1.15),
+            this.createDirectionalGroundShadow(px + 39, py - 18, 8, 3.6, 5, 2.5, 1.18, 1.15),
           ];
           this.placedEntityShadows.set(obj.id, shadows);
         } else if (sprite.texture !== tex) {
@@ -1001,12 +1090,6 @@ export class FarmStage {
       }
     }
 
-    for (const [id, s] of this.placedPathSprites) {
-      if (!activePathIds.has(id)) {
-        s.destroy();
-        this.placedPathSprites.delete(id);
-      }
-    }
     for (const [id, s] of this.placedEntitySprites) {
       if (!activeEntityIds.has(id)) {
         s.destroy();
@@ -1015,7 +1098,7 @@ export class FarmStage {
     }
     for (const [id, list] of this.placedEntityShadows) {
       if (!activeEntityIds.has(id)) {
-        for (const sh of list) sh.destroy();
+        for (const sh of list) sh.destroy({ children: true });
         this.placedEntityShadows.delete(id);
       }
     }
@@ -1180,8 +1263,7 @@ export class FarmStage {
         break;
       case 'till':
         this.triggerToolAnim('hoe');
-        this.spawnParticleBurst(x, y, 'dirt', 10);
-        this.triggerSpriteBounce(this.soilSprites.get(tileKey));
+        this.spawnParticleBurst(x, y, 'dirt', 12);
         audioEngine.playTill();
         break;
       case 'water': {
@@ -1303,10 +1385,12 @@ export class FarmStage {
       this.worldWidth <= halfW * 2
         ? this.worldWidth * 0.5
         : Math.max(halfW, Math.min(this.worldWidth - halfW, this.camX));
+    const topHeadroom = WORLD_TOP_BLEED_PX - 24; // 120px headroom for 70 du Cabin roof & 56 du northern trees
+    const totalViewableH = this.worldHeight + topHeadroom;
     const clampedY =
-      this.worldHeight <= halfH * 2
-        ? this.worldHeight * 0.5
-        : Math.max(halfH, Math.min(this.worldHeight - halfH, this.camY));
+      totalViewableH <= halfH * 2
+        ? (this.worldHeight - topHeadroom) * 0.5
+        : Math.max(halfH - topHeadroom, Math.min(this.worldHeight - halfH, this.camY));
 
     return {
       x: clampedX,

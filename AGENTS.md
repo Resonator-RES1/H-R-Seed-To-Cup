@@ -20,17 +20,25 @@ src/
     maps/hillsideFarm.ts  # Static map blueprints + invisible PathsMask flags (pure TS)
   engine/
     coords.ts             # Single source of truth for Tile / World / Screen conversions & tile hashes
-    prng.ts               # Shared deterministic seeded PRNG (mulberry32 / hashSeed)
+    prng.ts               # Shared deterministic seeded PRNG (mulberry32, hashSeed, valueNoise2D, fbm2D)
     input.ts              # Semantic InputAction mapping (raw key codes -> gameplay intents)
     worldConfig.ts        # Tuning constants, palette, types, weather weights, pure helpers
     roastLogic.ts         # Pure roasting zone & sweet-spot math
     simulation.ts         # Headless simulation (collision, pathfinding, economy, day/season cycle)
-    simulation.test.ts    # Pure Node/tsx unit tests for simulation, saves, PRNG, and input
-    proceduralCraft.ts    # Boot-time washes, top-left lighting, hatching & variable-width ink helper
-    craftedSprites.ts     # 16x16 sub-tile du()-aligned multi-variant farm prop & structure bakers
-    spriteRegistry.ts     # Boot-time 2x HiDPI vector-to-texture compiler, variants & cleanup helper
+    simulation.test.ts    # Pure Node/tsx unit tests for simulation, saves, PRNG, input & scale budgets
+    art/
+      scaleBudget.ts      # Pure headless character-anchored scale baseline, asset specs & 4-bit CTM math
+      primitives.ts       # Boot-time washes, top-left lighting, hatching, connected-tile & variable ink helpers
+      categories/
+        terrain.ts        # 16-state CTM soil/stone paths, wet bleed halos, edge skirts, walls & bridge
+        foliage.ts        # Waist-high crops (4-12 du), ground clutter, bushes & split towering trees
+        props.ts          # Workstations, chests, drying racks, signposts & diegetic markers
+        structures.ts     # Cabin & Covered Drying Shed (split base/frontLayer eaves) & 16-state CTM fences
+        characters.ts     # 25x13 du Farmer directional rig parts & action pose textures
+        fx.ts             # Contact shadows, additive glows, paper grain & pooled particle sprites
+    spriteRegistry.ts     # Thin orchestrator invoking category compilers, dev scale check & GPU cleanup
     farmerRig.ts          # Multi-part directional farmer character rig & stride animation
-    terrainRenderer.ts    # Static terrain/path/river baking (cacheAsTexture)
+    terrainRenderer.ts    # Continuous world-space backLayer baking & cached CTM groundSurfaceLayer sync
     atmospherePass.ts     # Dusk, seasonal wash/leaves, weather FX, hearth glows, global grain pass
     audioSynth.ts         # Audio tone/filter helpers
     audioEngine.ts        # Procedural Web Audio API SFX & rain ambience
@@ -47,8 +55,8 @@ src/
 ## Non-Negotiable Safeguards
 
 ### 1. Headless Simulation & Decoupling
-- Keep core game logic (collision, pathfinding, economy, time progression, crafting, roasting math, state transitions) in pure TypeScript modules under `src/engine/` (`simulation.ts`, `roastLogic.ts`, `worldConfig.ts`, `coords.ts`, `prng.ts`, `input.ts`) and `src/data/`.
-- **Zero** imports of `pixi.js`, `react`, or DOM globals (`window`, `document`, `localStorage`) inside simulation or data modules.
+- Keep core game logic (collision, pathfinding, economy, time progression, crafting, roasting math, scale/CTM contracts, state transitions) in pure TypeScript modules under `src/engine/` (`simulation.ts`, `roastLogic.ts`, `worldConfig.ts`, `coords.ts`, `prng.ts`, `input.ts`, `art/scaleBudget.ts`) and `src/data/`.
+- **Zero** imports of `pixi.js`, `react`, or DOM globals (`window`, `document`, `localStorage`) inside simulation, scale-budget, or data modules.
 - Rendering (`FarmStage.ts`) and UI (`src/components/`) only observe or project simulation state and dispatch actions; they never own simulation truth.
 
 ### 2. React & Game Loop Separation
@@ -70,11 +78,11 @@ src/
 
 ### 5. Rendering Performance & Memory
 - Treat procedural vector code as a boot-time asset compiler, never a live per-frame renderer.
-- Compile procedural props, characters, crops, and FX into cached 2× HiDPI textures in `src/engine/spriteRegistry.ts` (`renderer.generateTexture(...)`, displayed at `WORLD_SPRITE_SCALE = 0.5`), and destroy temporary `Graphics` wrappers immediately after baking.
+- Compile procedural assets through category compilers under `src/engine/art/categories/` orchestrated by `src/engine/spriteRegistry.ts` into cached 2× HiDPI textures (`renderer.generateTexture(...)`, displayed at `WORLD_SPRITE_SCALE = 0.5`), and destroy temporary `Graphics` and mask wrappers immediately after baking.
 - Bake static ground geometry inside `backLayer` (`src/engine/terrainRenderer.ts`) with `cacheAsTexture(true)` and reuse pooled `Sprite` instances for particles, autumn leaves, and floating labels.
-- Whenever a dynamic ground layer (such as `terrainLayer`, `soilContainer`, or `placedPathContainer`) is cached with `cacheAsTexture(true)`, call `updateCacheTexture()` after hoeing soil, watering a tile, or placing/removing a stone path so cached ground art never freezes stale.
+- Cache connected dynamic ground surfaces (tilled soil, wet moisture bleed halos, stone paths, and exposed edge-transition skirts) inside a dedicated `groundSurfaceLayer` (`cacheAsTexture(true)`) inside `terrainLayer` beneath dynamic shadows, rain ripples, and hover cursor, and call `updateCacheTexture()` after hoeing soil, watering a tile, or placing/removing a stone path so cached ground art never freezes stale.
 - `renderer.generateTexture(...)` produces standalone textures; Pixi v8 batches up to 16 textures per draw call—keep assets packable into shared texture atlases and monitor draw calls once distinct baked sprites grow past a few dozen.
-- Explicitly destroy discarded textures and render targets (including calling `destroySpriteRegistry(this.registry)` on teardown) to prevent VRAM leaks.
+- Explicitly destroy discarded textures and render targets (including calling `destroySpriteRegistry(this.registry)` to recursively dispose nested texture maps, arrays, and shared surface washes on teardown) to prevent VRAM leaks.
 - Avoid allocating new objects, arrays, or closures inside `app.ticker` hot paths; reuse pre-allocated pools and buffers.
 
 ### 6. World Layer Architecture
@@ -87,20 +95,41 @@ src/
   5. `fxLayer` & `atmosphere.screenLayer` — additive hearth glows, placement ghost, dusk tint, seasonal wash/leaves, weather overlay, global paper-grain pass (`eventMode = 'none'`).
 
 ### 7. Procedural Art Standards
+- **Category-Driven Compiler Architecture (`src/engine/art/`)**:
+  - Segregate boot-time procedural art compilers by asset domain under `src/engine/art/categories/` (`terrain.ts`, `foliage.ts`, `props.ts`, `structures.ts`, `characters.ts`, `fx.ts`), sharing craft helpers in `src/engine/art/primitives.ts` and headless scale/CTM contracts in `src/engine/art/scaleBudget.ts`.
+  - Keep `src/engine/spriteRegistry.ts` as a thin orchestrator that provisions shared washes, invokes category compilers, logs non-fatal dev warnings on scale-budget drift, and recursively disposes every baked texture on teardown.
+- **Character-Anchored World Scale Baseline (`src/engine/art/scaleBudget.ts`)**:
+  - Anchor every asset's visual height and width to the player character (`25 du` tall × `13 du` wide; within the `24–28 du` × `12–14 du` character baseline) on our `16×16` sub-tile design grid (`1` tile = `16 du` = `64` world units; `1 du` = `4` world units):
+    - **Characters (Baseline):** `24–28 du` H × `12–14 du` W (Farmer: `25×13 du`).
+    - **Terrain & Ground:** `0 du` visual elevation (`16×16 du` per tile), strictly flat beneath feet.
+    - **Ground Clutter & Crops:** `4–12 du` H × `6–14 du` W — capped below waist height (`<= 12 du`) so coffee rows and debris never obscure character silhouettes.
+    - **Shrubs & Bushes:** `14–18 du` H × `14–18 du` W — shoulder-height landscaping accents.
+    - **Props & Workstations:** `14–24 du` H × `14–32 du` W — waist-to-head-height interactive fixtures.
+    - **Trees & Tall Foliage:** `44–64 du` H (`>= 2×` character height), `16 du` base trunk footprint in `entityLayer`, and `36–48 du` overhead canopy split into `frontLayer`.
+    - **Structures & Buildings:** `56–96 du` H with `>= 30 du` doorway/eave clearance (`> 25 du` Farmer) and overhead roofs/eaves split into `frontLayer`.
+  - Register every new asset in `ASSET_SCALE_SPECS` (`src/engine/art/scaleBudget.ts`). Scale violations **fail headless unit tests** (`assertScaleBudgetValid()` in `simulation.test.ts`) and emit a non-fatal dev warning at boot.
 - **16×16 Sub-Tile Logical Design Grid (`src/engine/worldConfig.ts`)**:
   - Standardize procedural vector proportions on a `16×16` sub-tile design grid mapped onto `TILE_SIZE = 64`: `DESIGN_GRID_SUBDIVISIONS = 16`, `DESIGN_UNIT = TILE_SIZE / 16` (`4` world units per cell), and `du(cells)` returning `cells * DESIGN_UNIT`.
-  - Keep baking resolution and curve smoothness strictly decoupled from the design grid: bake into **2× HiDPI** textures (`128×128` actual pixels per `64×64` tile, displayed at `WORLD_SPRITE_SCALE = 0.5`) inside `src/engine/spriteRegistry.ts`, keeping curves, rounded corners, and seeded quadratic/bezier jitter smooth between grid points rather than pixel-snapped or stair-stepped.
+  - Keep baking resolution and curve smoothness strictly decoupled from the design grid: bake into **2× HiDPI** textures (`128×128` actual pixels per `64×64` tile, displayed at `WORLD_SPRITE_SCALE = 0.5`), keeping curves, rounded corners, and seeded quadratic/bezier jitter smooth between grid points rather than pixel-snapped or stair-stepped.
   - Anchor key prop, furniture, crop, wall, and character edges, joints, rims, and foot offsets on `du(...)` design units, and merge or drop standalone details smaller than `MIN_FEATURE_SIZE = du(1)` (`4` world units).
-- **Two-Tier Stroke Hierarchy & Organic Variable-Width Ink Silhouettes**:
+- **Connected Textures (4-Bit Cardinal & 8-Bit Inner-Corner CTM) & Rough Path Blending**:
+  - Pre-bake all 16 cardinal neighbor bitmask states (`0..15`, where `N=1, E=2, S=4, W=8` via `computeCardinalMask` in `src/engine/art/scaleBudget.ts`) at boot time for contiguous tiled surfaces: **Tilled Soil (Dry & Wet)**, **Stone Paths**, and **Fences** (plus 4×4 E/W-connected **Retaining Terrace Walls**). Draw outer perimeter ink strokes, rounded outer corners, and top-left rim highlights / bottom-right shadow bands strictly on exposed edges (`isEdgeExposed(mask, bit)`), replacing internal tile seams with continuous furrows, interlocking flagstones, or continuous rails.
+  - Extend **Cobblestone Paths** with 8-bit diagonal inner-corner joins (`computeInnerCornerMask` / `CORNER_NE`, `CORNER_SE`, `CORNER_SW`, `CORNER_NW`): whenever both adjacent cardinal neighbors are paths and their diagonal is open, composite seeded curved inner-corner stone clusters & mortar bridges (`stone_path_inner_corner`) so 90° L-turns and T-junctions lose sharp square notches.
+  - Perturb exposed cobblestone & static dirt footpath borders and dead-end caps by `±du(1.5..2.5)` via deterministic seeds, and layer 4-variant grass-overlap fringes (`edge_skirt_path_variants` / `edge_skirt_grass_variants`: curved blades, specks, and `1.5–3 du` sage wash tendrils) over exposed boundaries. Soften wet-to-dry soil transitions with directional pre-baked moisture bleed halos (`soil_wet_bleed.{n,e,s,w}`).
+  - Drive large meadow and dirt-path tonal/moisture shifts in `src/engine/terrainRenderer.ts` from deterministic continuous world-space 2D smooth value noise (`valueNoise2D` / `fbm2D` in `src/engine/prng.ts`) rather than isolated per-tile stamps.
+- **Two-Tier Stroke Hierarchy, Variable-Width Ink & Broken Bottom Silhouettes**:
   - Tie stroke weights directly to `DESIGN_UNIT`: **`STROKE_OUTER = du(0.5)`** (`2` world units, baking to `4` px at 2× HiDPI) for dark espresso outer silhouettes (`#2B1B17`), and **`STROKE_INNER = du(0.25)`** (`1` world unit, baking to `2` px at 2× HiDPI) for interior detail lines tinted as a darker shade of their own fill.
-  - Replace uniform machine-like outer strokes with smooth, **variable-width closed ink contours** (generated via `src/engine/proceduralCraft.ts`) that gently swell and taper around silhouettes—tighter variance on characters/furniture/machines, looser organic variance on rocks, logs, soil, and foliage—paired with subtle seeded corner/edge imperfections anchored to `du(...)` footprints.
-- **Clipped Seeded Surface Washes & Consistent Top-Left Lighting**:
-  - Break up large solid fills (roofs, stone walls, crates, planters, soil, pathways) at bake time by clipping silhouettes over seamless procedural surface washes generated from `src/engine/prng.ts`—a subtle low-contrast wash for smoother painted wood/ceramic/fabric surfaces and a richer mottled mineral wash for stone/timber/soil—offset per seed so neighboring tiles never repeat blotches.
-  - Establish a **single global top-left light source** across props and structures: clip a thin warm highlight rim along top-left edges and a soft cool-tinted shadow band along bottom-right edges. On rougher textured materials (bark, stone, crates, roofs, soil), layer delicate, slightly imperfect parallel pen-hatch strokes strictly inside the masked shadow zone tinted darker than the local fill (never heavy black ink).
-- **Deterministic Multi-Variant Props, Shadows & Warm/Cool Atmosphere**:
-  - Avoid sterile checkerboard ground tiles and cloned repeated props: bake deterministic seed variants for repeated natural/structural props at boot time (destroying all temporary `Graphics`, masks, and containers immediately, and disposing shared wash textures on teardown) and pick variants via `tileHash(tx, ty)` (`src/engine/coords.ts`) so maps stay reproducible with zero save bloat.
-  - Anchor entities and props with tight elliptical contact shadows beneath their feet/base.
-  - In `src/engine/atmospherePass.ts`, lean ambient shadows/dusk/overcast washes slightly cool so warm additive hearth light pools (cabin windows, hearth, active roaster) glow naturally, and retain the subtle global paper-grain pass (`paper_grain` `TilingSprite`, `alpha = 0.055`, `eventMode = 'none'`).
+  - Replace uniform machine-like outer strokes with smooth, **variable-width ink contours** (`drawVariableOutline` / `drawVariableEdgeStroke` in `src/engine/art/primitives.ts`) that gently swell and taper around silhouettes.
+  - Avoid "erected sticker" bases on grounded props, trunks, boulders, walls, fences, and bushes: use `bottomTaperY` to taper/open `STROKE_OUTER` along the bottom `1–2 du` ground seam and nest bases into terrain with darkened root/soil collars plus overlapping grass/pebble tufts (`drawGroundNestingTufts`).
+- **Clipped Seeded Surface Washes, Multi-Lobe Foliage & Consistent Top-Left Lighting**:
+  - Break up large solid fills (roofs, stone walls, crates, planters, soil, pathways) at bake time by clipping silhouettes over seamless procedural surface washes generated from `src/engine/prng.ts` and layering interior architectural details (plank seams, corner wear notches, pegs/rivets, staggered masonry courses).
+  - Author **Trees & Bushes** in a painterly storybook multi-lobe style: 5–9 overlapping ruffled sub-lobes (`ruffledFoliageLobePoints`) across 3 tonal depth tiers (cool dark under-canopy with peeking wood branches, mid-tone body, sunlit top-left clusters with open tapering interior creases via `drawTaperingCreaseArc`), drooping shaggy pine boughs, and flared `2–3 du` tree roots with vertical bark grooves.
+  - Establish a **single global top-left light source** across props and structures: clip a thin warm highlight rim along top-left edges and a soft cool-tinted shadow band along bottom-right edges with delicate pen-hatch strokes on rough materials.
+- **Two-Part Directional Ground Shadows, Terrain Elevation Cues & Depth Pass**:
+  - Replace flat centered ovals with **two-part directional ground shadows** in `terrainLayer` (`shadowContainer`): a tight dark cool-umber/olive **AO Core** (`shadow_ao_core`, `alpha ~0.35`) tucked directly under the base footprint plus a wider, softer **Cast Shadow Lobe** (`shadow_cast_lobe`, `alpha ~0.18`) shifted `2–4 du` down-and-right proportional to height. For the moving Farmer (`FarmerRig`), pin both shadow layers directly to ground `(x, y)` outside `bodyGroup` with zero per-frame allocations.
+  - Reinforce vertical elevation with **South shadow skirts** (`3–5 du` cool-umber drop bands beneath stone terrace walls, cabin foundation/porch, drying shed, fences, and bridge abutments) and **recessed inner drop-shadow lips** along exposed North/West edges of tilled garden beds and the highland stream embankment.
+  - Bake **4 deterministic structural seed variants** (`0..3`) for repeated natural/masonry/prop assets (trees trunks & canopies, bushes, boulders, weeds, logs, stone walls, fences, storage chests, drying racks), selected purely via `tileHash(tx, ty)` with zero save bloat.
+  - In `src/engine/atmospherePass.ts`, lean ambient dusk/overcast washes slightly cool so warm additive hearth glows pop naturally, layer a subtle non-interactive top-to-bottom **vertical atmospheric depth gradient** (`depth_gradient`, `eventMode = 'none'`, cool top ~5.8% -> warm bottom ~3.8%), and retain the global paper-grain pass (`paper_grain` `TilingSprite`, `alpha = 0.055`, `eventMode = 'none'`).
 
 ### 8. Deterministic Seeded Randomness
 - **`Math.random()` is banned across `src/`.**

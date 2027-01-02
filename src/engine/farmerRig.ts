@@ -1,30 +1,37 @@
 import { Container, Sprite } from 'pixi.js';
+import { FARMER_BASELINE_SCALE } from './art/categories/characters';
 import { WORLD_SPRITE_SCALE, computeSortZIndex } from './coords';
 import { FacingDir, FarmerLocomotionState } from './simulation';
 import { SpriteRegistry } from './spriteRegistry';
 
-const FOOT_LIFT_PX = 6.2;
-const FOOT_STRIDE_X_PX = 7.6;
-const FOOT_STRIDE_Y_PX = 4.2;
-const BODY_BOB_PX = 3.8;
+const S = FARMER_BASELINE_SCALE; // 1.28 -> anchors Farmer at 25 du H x 13 du W (100x52 world px)
+
+const FOOT_LIFT_PX = 6.2 * S;
+const FOOT_STRIDE_X_PX = 7.6 * S;
+const FOOT_STRIDE_Y_PX = 4.2 * S;
+const BODY_BOB_PX = 3.8 * S;
 const BODY_STRETCH_AMP = 0.042;
 const SECONDARY_LAG_RAD = 0.2;
 const HAT_SWAY_RAD = 0.068;
 const ARM_SWAY_SIDE_RAD = 0.42;
 const ARM_SWAY_FRONT_RAD = 0.22;
-const SHADOW_BASE_SX = (16 / 56) * WORLD_SPRITE_SCALE;
-const SHADOW_BASE_SY = (5.5 / 22) * WORLD_SPRITE_SCALE;
+const SHADOW_BASE_SX = ((16 * S) / 56) * WORLD_SPRITE_SCALE;
+const SHADOW_BASE_SY = ((5.5 * S) / 22) * WORLD_SPRITE_SCALE;
+const SHADOW_CAST_SX = ((21 * S) / 56) * WORLD_SPRITE_SCALE;
+const SHADOW_CAST_SY = ((7.2 * S) / 22) * WORLD_SPRITE_SCALE;
+const SHADOW_CAST_OX = 9.5; // ~2.4 du East from top-left light
+const SHADOW_CAST_OY = 4.6; // ~1.15 du South from top-left light
 const SHADOW_SHRINK_X_MAX = 0.11; // 11% horizontal shrink at step peak (within 8–12%)
 const SHADOW_SHRINK_Y_MAX = 0.045;
 
 // Base anchors in World Space relative to ground foot origin (0, 0)
-const FOOT_HIP_FRONT_X = 6.4;
+const FOOT_HIP_FRONT_X = 6.4 * S;
 const FOOT_GROUND_Y = 0;
-const TORSO_BASE_Y = -9;
-const HEAD_BASE_Y = -30.5;
-const HAT_BASE_Y = -51.5;
-const ARM_SHOULDER_FRONT_X = 15.5;
-const ARM_SHOULDER_Y = -28;
+const TORSO_BASE_Y = -9 * S;
+const HEAD_BASE_Y = -30.5 * S;
+const HAT_BASE_Y = -51.5 * S;
+const ARM_SHOULDER_FRONT_X = 15.5 * S;
+const ARM_SHOULDER_Y = -28 * S;
 
 /**
  * Multi-part procedural PixiJS v8 Farmer rig using pre-baked 2x HiDPI textures.
@@ -43,13 +50,15 @@ export class FarmerRig {
   private readonly armFront: Sprite;
   private readonly actionSprite: Sprite;
 
-  private readonly shadow: Sprite;
+  private readonly shadowCore: Sprite;
+  private readonly shadowCast: Sprite;
   private readonly registry: SpriteRegistry;
   private lastFacingKey: 'down' | 'up' | 'side' | '' = '';
 
-  constructor(registry: SpriteRegistry, shadowSprite: Sprite) {
+  constructor(registry: SpriteRegistry, shadowCore: Sprite, shadowCast: Sprite) {
     this.registry = registry;
-    this.shadow = shadowSprite;
+    this.shadowCore = shadowCore;
+    this.shadowCast = shadowCast;
 
     // Feet live directly inside root so planted stance stays pinned on the ground plane
     this.footBack = new Sprite(registry.farmer_part_boot_front);
@@ -171,14 +180,16 @@ export class FarmerRig {
     this.root.position.set(x, y);
     this.root.zIndex = computeSortZIndex(y, 0);
 
-    // Pin ground contact shadow directly under ground foot position (outside bobbing bodyGroup)
+    // Pin two-part directional ground shadow directly under feet (outside bobbing bodyGroup)
     const walkPhase = loco.walkPhase;
     const blend = loco.moveBlend;
     const bobNorm = Math.abs(Math.sin(walkPhase));
-    this.shadow.position.set(x, y - 1);
     const shrinkX = 1 - SHADOW_SHRINK_X_MAX * bobNorm * blend;
     const shrinkY = 1 - SHADOW_SHRINK_Y_MAX * bobNorm * blend;
-    this.shadow.scale.set(SHADOW_BASE_SX * shrinkX, SHADOW_BASE_SY * shrinkY);
+    this.shadowCore.position.set(x, y - 1);
+    this.shadowCore.scale.set(SHADOW_BASE_SX * shrinkX, SHADOW_BASE_SY * shrinkY);
+    this.shadowCast.position.set(x + SHADOW_CAST_OX, y - 1 + SHADOW_CAST_OY);
+    this.shadowCast.scale.set(SHADOW_CAST_SX * shrinkX, SHADOW_CAST_SY * shrinkY);
 
     // Brief tool pose swap for hoe/water action feedback
     if (toolAnimActive && (toolAnimType === 'water' || toolAnimType === 'hoe')) {

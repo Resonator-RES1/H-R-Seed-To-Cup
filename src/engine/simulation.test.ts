@@ -18,7 +18,29 @@ import {
   getToolIndexForAction,
   mapKeyCodeToAction,
 } from './input';
-import { createSeededRng, createStateRng, hashSeed } from './prng';
+import { createSeededRng, createStateRng, fbm2D, hashSeed, valueNoise2D } from './prng';
+import {
+  ASSET_SCALE_SPECS,
+  BIT_E,
+  BIT_N,
+  BIT_S,
+  BIT_W,
+  CARDINAL_MASK_COUNT,
+  CHARACTER_HEIGHT_DU,
+  CHARACTER_WIDTH_DU,
+  CORNER_NE,
+  CORNER_NW,
+  CORNER_SE,
+  CORNER_SW,
+  SCALE_LANDMARKS,
+  assertScaleBudgetValid,
+  computeCardinalMask,
+  computeInnerCornerMask,
+  hasCardinalNeighbor,
+  hasInnerCorner,
+  isEdgeExposed,
+  validateAssetSpec,
+} from './art/scaleBudget';
 import {
   TILE_SIZE as COORD_TILE_SIZE,
   computeSortZIndex,
@@ -1183,6 +1205,191 @@ test('Unified 10-slot hotbar, Tab row-cycling, swap/merge/split, lock-sort, tool
   assert.equal(getSlotItemCount(migratedSlots, 'stone'), 5);
 });
 
+test('character-anchored scale budget enforces category proportions and rejects drift', () => {
+  // Canonical catalog must pass all category bounds strictly
+  assert.doesNotThrow(() => assertScaleBudgetValid(ASSET_SCALE_SPECS));
 
+  // Farmer yardstick: balanced 25 du tall x 13 du wide
+  assert.equal(CHARACTER_HEIGHT_DU, 25);
+  assert.equal(CHARACTER_WIDTH_DU, 13);
+  assert.equal(ASSET_SCALE_SPECS.farmer.visualHeightDu, 25);
+  assert.equal(ASSET_SCALE_SPECS.farmer.visualWidthDu, 13);
 
+  // Waist-high coffee crop rows stay <= 12 du for clear sightlines
+  for (const id of ['crop_stage_0', 'crop_stage_1', 'crop_stage_2', 'crop_stage_3']) {
+    const spec = ASSET_SCALE_SPECS[id];
+    assert.ok(spec, `missing scale spec for ${id}`);
+    assert.ok(spec.visualHeightDu >= 4 && spec.visualHeightDu <= SCALE_LANDMARKS.waistHeightDu);
+  }
+
+  // Shrubs stay shoulder-height (14-18 du) and shorter than Farmer
+  assert.ok(ASSET_SCALE_SPECS.bush.visualHeightDu >= 14 && ASSET_SCALE_SPECS.bush.visualHeightDu <= 18);
+  assert.ok(ASSET_SCALE_SPECS.bush.visualHeightDu < CHARACTER_HEIGHT_DU);
+
+  // Trees tower >= 2x character height with 16 du trunk base and 36-48 du canopy spread
+  for (const id of ['pine_tree', 'canopy_tree']) {
+    const spec = ASSET_SCALE_SPECS[id];
+    assert.ok(spec.visualHeightDu >= CHARACTER_HEIGHT_DU * 2);
+    assert.equal(spec.baseFootprintDu, 16);
+    assert.ok(spec.visualWidthDu >= 36 && spec.visualWidthDu <= 48);
+  }
+
+  // Structures provide >= 30 du doorway/eave clearance above the 25 du Farmer
+  for (const id of ['cabin', 'drying_shed']) {
+    const spec = ASSET_SCALE_SPECS[id];
+    assert.ok((spec.clearanceDu ?? 0) >= SCALE_LANDMARKS.doorwayClearanceMinDu);
+    assert.ok((spec.clearanceDu ?? 0) > CHARACTER_HEIGHT_DU);
+  }
+
+  // Intentional out-of-bounds fixture specs must produce violations and fail assertScaleBudgetValid
+  const oversizedCrop = validateAssetSpec({
+    id: 'bad_crop',
+    category: 'clutter_crop',
+    visualHeightDu: 16,
+    visualWidthDu: 12,
+    canvasWidthDu: 16,
+    canvasHeightDu: 18,
+  });
+  assert.ok(oversizedCrop.length > 0, 'oversized 16 du crop must violate clutter_crop ceiling');
+
+  const tinyTree = validateAssetSpec({
+    id: 'bad_tree',
+    category: 'tree',
+    visualHeightDu: 30,
+    visualWidthDu: 40,
+    baseFootprintDu: 16,
+    canvasWidthDu: 44,
+    canvasHeightDu: 34,
+  });
+  assert.ok(tinyTree.length > 0, '30 du tree must violate 2x character height minimum');
+
+  const lowDoorCabin = validateAssetSpec({
+    id: 'bad_cabin',
+    category: 'structure',
+    visualHeightDu: 64,
+    visualWidthDu: 56,
+    clearanceDu: 20,
+    canvasWidthDu: 60,
+    canvasHeightDu: 68,
+  });
+  assert.ok(lowDoorCabin.length > 0, '20 du doorway must violate >= 30 du clearance rule');
+
+  assert.throws(
+    () =>
+      assertScaleBudgetValid({
+        bad_tree: {
+          id: 'bad_tree',
+          category: 'tree',
+          visualHeightDu: 30,
+          visualWidthDu: 40,
+          baseFootprintDu: 16,
+          canvasWidthDu: 44,
+          canvasHeightDu: 34,
+        },
+      }),
+    /Scale budget violations detected/
+  );
+});
+
+test('4-bit cardinal bitmasking and continuous 2D smooth ground noise are deterministic', () => {
+  assert.equal(CARDINAL_MASK_COUNT, 16);
+  assert.equal(BIT_N, 1);
+  assert.equal(BIT_E, 2);
+  assert.equal(BIT_S, 4);
+  assert.equal(BIT_W, 8);
+
+  // Small 5x5 boolean grid testing isolated, straight, corner, T-junction, cross, and grid edges
+  const grid = [
+    [1, 0, 0, 0, 0],
+    [0, 1, 1, 1, 0],
+    [0, 0, 1, 0, 0],
+    [0, 1, 1, 1, 0],
+    [0, 0, 1, 0, 0],
+  ];
+  const hasTile = (x: number, y: number): boolean =>
+    y >= 0 && y < grid.length && x >= 0 && x < grid[0].length && grid[y][x] === 1;
+
+  // Isolated top-left corner at grid boundary -> 0
+  assert.equal(computeCardinalMask(0, 0, hasTile), 0);
+  assert.equal(isEdgeExposed(0, BIT_N), true);
+  assert.equal(hasCardinalNeighbor(0, BIT_E), false);
+
+  // Left endcap (1,1) connects only East
+  assert.equal(computeCardinalMask(1, 1, hasTile), BIT_E);
+  // T-junction (2,1) connects E + S + W = 14
+  assert.equal(computeCardinalMask(2, 1, hasTile), BIT_E | BIT_S | BIT_W);
+  // Vertical straight bridge (2,2) connects N + S = 5
+  assert.equal(computeCardinalMask(2, 2, hasTile), BIT_N | BIT_S);
+  // 4-way cross (2,3) connects N + E + S + W = 15
+  assert.equal(computeCardinalMask(2, 3, hasTile), BIT_N | BIT_E | BIT_S | BIT_W);
+  assert.equal(isEdgeExposed(15, BIT_S), false);
+  // Bottom endcap (2,4) at grid boundary connects only North
+  assert.equal(computeCardinalMask(2, 4, hasTile), BIT_N);
+
+  // Horizontal straight strip & corner check
+  const cornerCoords = new Set(['2,2', '2,1', '3,2']);
+  assert.equal(computeCardinalMask(2, 2, (x, y) => cornerCoords.has(`${x},${y}`)), BIT_N | BIT_E);
+  const hStripCoords = new Set(['1,2', '2,2', '3,2']);
+  assert.equal(computeCardinalMask(2, 2, (x, y) => hStripCoords.has(`${x},${y}`)), BIT_E | BIT_W);
+
+  // Continuous 2D smooth value noise & fBM determinism, [0,1] bounds, and spatial continuity
+  const seed = hashSeed('hillside-meadow-noise');
+  const a1 = valueNoise2D(12.35, -4.8, seed);
+  const a2 = valueNoise2D(12.35, -4.8, seed);
+  assert.equal(a1, a2, 'valueNoise2D must be deterministic');
+
+  const f1 = fbm2D(12.35, -4.8, seed, 3);
+  const f2 = fbm2D(12.35, -4.8, seed, 3);
+  assert.equal(f1, f2, 'fbm2D must be deterministic');
+
+  // Continuity: small world step yields small smooth delta, and all samples stay within [0, 1]
+  let maxStepDelta = 0;
+  let prev = fbm2D(0, 1.5, seed, 3);
+  for (let i = 0; i <= 50; i++) {
+    const x = i * 0.05;
+    const v = valueNoise2D(x, 1.5, seed);
+    const f = fbm2D(x, 1.5, seed, 3);
+    assert.ok(v >= 0 && v <= 1, `valueNoise2D out of [0,1]: ${v}`);
+    assert.ok(f >= 0 && f <= 1, `fbm2D out of [0,1]: ${f}`);
+    maxStepDelta = Math.max(maxStepDelta, Math.abs(f - prev));
+    prev = f;
+  }
+  assert.ok(maxStepDelta < 0.25, `fbm2D should vary smoothly across small steps, got ${maxStepDelta}`);
+});
+
+test('8-bit inner-corner cobblestone bitmask detects concave L-turns, T-junctions, and 4-way crosses without false positives on 2x2 plazas', () => {
+  const evalInner = (set: Set<string>, x: number, y: number) => {
+    const match = (nx: number, ny: number) => set.has(`${nx},${ny}`);
+    return computeInnerCornerMask(x, y, computeCardinalMask(x, y, match), match);
+  };
+
+  // 1. L-turn (N + E neighbors, NE diagonal open) -> CORNER_NE only
+  const lTurn = new Set(['2,2', '2,1', '3,2']);
+  const lMask = evalInner(lTurn, 2, 2);
+  assert.equal(lMask, CORNER_NE);
+  assert.equal(hasInnerCorner(lMask, CORNER_NE), true);
+  assert.equal(hasInnerCorner(lMask, CORNER_SW), false);
+
+  // 2. Filled 2x2 plaza (N + E + NE all filled) -> zero exposed inner corners on (2,2)
+  const plaza = new Set(['2,2', '2,1', '3,2', '3,1']);
+  assert.equal(evalInner(plaza, 2, 2), 0);
+
+  // 3. T-junction (E + S + W, SE and SW diagonals open) -> CORNER_SE | CORNER_SW
+  const tJunc = new Set(['2,2', '1,2', '3,2', '2,3']);
+  assert.equal(evalInner(tJunc, 2, 2), CORNER_SE | CORNER_SW);
+
+  // 4. 4-way cross (N + E + S + W, all 4 diagonals open) -> all 4 inner corners
+  const cross = new Set(['2,2', '2,1', '3,2', '2,3', '1,2']);
+  assert.equal(evalInner(cross, 2, 2), CORNER_NE | CORNER_SE | CORNER_SW | CORNER_NW);
+
+  // 5. Straight strip & isolated tile -> zero inner corners
+  const straight = new Set(['1,2', '2,2', '3,2']);
+  assert.equal(evalInner(straight, 2, 2), 0);
+  assert.equal(evalInner(new Set(['0,0']), 0, 0), 0);
+
+  // 6. Updated padded stone_path (18x18 du) & South-skirt terrace_wall (16x24 du) stay scale-valid
+  assert.equal(ASSET_SCALE_SPECS.stone_path.canvasWidthDu, 18);
+  assert.equal(ASSET_SCALE_SPECS.terrace_wall.canvasHeightDu, 24);
+  assert.doesNotThrow(() => assertScaleBudgetValid(ASSET_SCALE_SPECS));
+});
 
