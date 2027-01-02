@@ -198,6 +198,53 @@ export function ItemIcon({
       );
     }
 
+    case 'house_blend':
+      return (
+        <svg viewBox="0 0 36 36" className={className} fill="none" aria-hidden="true">
+          <path
+            d="M10.5 6.8L25.5 6.8L27.5 11.2L27.5 29.2C27.5 30.6 26.1 31.6 24.4 31.6H11.6C9.9 31.6 8.5 30.6 8.5 29.2V11.2Z"
+            fill="#6E3E26"
+            stroke={INK}
+            strokeWidth="2.1"
+            strokeLinejoin="round"
+          />
+          <path d="M10.8 13V29" stroke="#9C603E" strokeWidth="1.6" strokeLinecap="round" opacity="0.72" />
+          <line x1="9" y1="11.2" x2="27" y2="11.2" stroke="#E8B931" strokeWidth="2.1" />
+          <rect
+            x="11.5"
+            y="14.2"
+            width="13"
+            height="13.2"
+            rx="2.4"
+            fill="#FBF3E2"
+            stroke={INK}
+            strokeWidth="1.6"
+          />
+          {/* Twin interlocking blend beans */}
+          <ellipse
+            cx="15.7"
+            cy="21.0"
+            rx="2.8"
+            ry="4.0"
+            transform="rotate(-22 15.7 21.0)"
+            fill="#9B5A2E"
+            stroke={INK}
+            strokeWidth="1.2"
+          />
+          <ellipse
+            cx="20.4"
+            cy="20.6"
+            rx="2.8"
+            ry="4.0"
+            transform="rotate(18 20.4 20.6)"
+            fill="#4A291B"
+            stroke={INK}
+            strokeWidth="1.2"
+          />
+          <circle cx="26.4" cy="9.2" r="3.8" fill="#E8B931" stroke={INK} strokeWidth="1.4" />
+        </svg>
+      );
+
     case 'wood':
       return (
         <svg viewBox="0 0 36 36" className={className} fill="none" aria-hidden="true">

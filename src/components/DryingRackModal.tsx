@@ -193,13 +193,16 @@ export function DryingRackModal() {
   const expectedDays = getDryingDurationDays(season, weather);
   const isSummerFast = season === 'summer' && weather === 'sunny';
 
-  const weatherStatus = rainPaused
-    ? { label: 'Paused · Rainy', classes: 'bg-[#C7DFEE] text-[#1D4E72]' }
-    : isSheltered && weather === 'rainy'
-      ? { label: 'Sheltered · Rain-Proof', classes: 'bg-[#D6E8C8] text-[#1C5D49]' }
-      : isSummerFast
-        ? { label: 'Summer Sun · 1-Day Cure!', classes: 'bg-[#F8DC88] text-[#2B1B17]' }
-        : { label: 'Sun-Drying Active', classes: 'bg-[#EBF5E5] text-[#1C5D49]' };
+  const isReadyToCollect = rack.status === 'ready';
+  const weatherStatus = isReadyToCollect
+    ? { label: 'Ready to Collect', classes: 'bg-[#D6E8C8] text-[#1C5D49]' }
+    : rainPaused
+      ? { label: 'Paused · Rainy', classes: 'bg-[#C7DFEE] text-[#1D4E72]' }
+      : isSheltered && weather === 'rainy'
+        ? { label: 'Sheltered · Rain-Proof', classes: 'bg-[#D6E8C8] text-[#1C5D49]' }
+        : isSummerFast
+          ? { label: 'Summer Sun · 1-Day Cure!', classes: 'bg-[#F8DC88] text-[#2B1B17]' }
+          : { label: 'Sun-Drying Active', classes: 'bg-[#EBF5E5] text-[#1C5D49]' };
 
   const rackTitle = isMain
     ? isSheltered
@@ -252,7 +255,11 @@ export function DryingRackModal() {
                 data-testid="drying-weather-badge"
                 className={`inline-flex items-center gap-1 rounded-md border border-[#2B1B17] px-2 py-0.5 text-[11px] font-extrabold ${weatherStatus.classes}`}
               >
-                <WeatherIcon weather={weather} className="h-3.5 w-3.5" />
+                {isReadyToCollect ? (
+                  <span aria-hidden="true">✓</span>
+                ) : (
+                  <WeatherIcon weather={weather} className="h-3.5 w-3.5" />
+                )}
                 {weatherStatus.label}
               </span>
               {rack.status === 'empty' && (

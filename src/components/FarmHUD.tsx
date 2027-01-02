@@ -14,19 +14,22 @@ import {
   formatSeasonName,
 } from '../engine/worldConfig';
 import { useGameStore } from '../state/gameStore';
+import { getWorldMap } from '../data/maps/mapRegistry';
 import { BackpackModal } from './BackpackModal';
 import { CabinModal } from './CabinModal';
 import { ChestModal } from './ChestModal';
 import { CityModal } from './CityModal';
+import { DialogueModal } from './DialogueModal';
 import { DryingRackModal } from './DryingRackModal';
+import { FarmSupplyModal } from './FarmSupplyModal';
 import { BackpackIcon, ItemIcon } from './ItemIcons';
+import { MarketStallModal } from './MarketStallModal';
 import { PauseModal } from './PauseModal';
 import { RoasterModal } from './RoasterModal';
 import {
   CoffeeCupIcon,
   CoinIcon,
   SeasonEmblem,
-  TitleBannerEmblem,
   WeatherIcon,
 } from './ToolIcons';
 
@@ -54,10 +57,14 @@ export function FarmHUD() {
   const caffeinatedMinutesRemaining = useGameStore((s) => s.caffeinatedMinutesRemaining);
   const waterLevel = useGameStore((s) => s.waterLevel);
   const maxWaterLevel = useGameStore((s) => s.maxWaterLevel);
+  const activeMapId = useGameStore((s) => s.activeMapId);
   const gamePhase = useGameStore((s) => s.gamePhase);
   const sleepModalOpen = useGameStore((s) => s.sleepModalOpen);
   const roasterModalOpen = useGameStore((s) => s.roasterModalOpen);
   const cityModalOpen = useGameStore((s) => s.cityModalOpen);
+  const marketModalOpen = useGameStore((s) => s.marketModalOpen);
+  const supplyModalOpen = useGameStore((s) => s.supplyModalOpen);
+  const activeDialogueRegularId = useGameStore((s) => s.activeDialogueRegularId);
   const backpackModalOpen = useGameStore((s) => s.backpackModalOpen);
   const activeChestId = useGameStore((s) => s.activeChestId);
   const activeDryingRackId = useGameStore((s) => s.activeDryingRackId);
@@ -149,31 +156,8 @@ export function FarmHUD() {
 
   const placementItemDef = placementItemId ? ITEM_REGISTRY[placementItemId] : null;
 
-  const handleStart = (e: React.MouseEvent<HTMLButtonElement>) => {
-    e.currentTarget.blur();
-    setGamePhase('playing');
-  };
-
   if (gamePhase === 'title') {
-    return (
-      <div className="pointer-events-none fixed inset-0 z-20 flex flex-col items-center justify-between px-4 py-8 sm:py-12">
-        <div className="pointer-events-auto mt-4 flex flex-col items-center gap-6">
-          <TitleBannerEmblem />
-          <button
-            type="button"
-            data-start="true"
-            onClick={handleStart}
-            className="terracotta-btn font-display cursor-pointer rounded-xl px-10 py-3.5 text-xl font-bold tracking-wide whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FBF3E2]"
-          >
-            Start Farming
-          </button>
-        </div>
-
-        <p className="rounded-lg border border-[#5B3A29] bg-[#2B1B17]/85 px-4 py-1.5 text-center text-xs font-semibold tracking-wide text-[#FBF3E2] sm:text-sm">
-          WASD Move · Space / E Action · 1–0 Hotbar · Tab Rows · I / B Journal · Q Seeds · Esc Pause
-        </p>
-      </div>
-    );
+    return null;
   }
 
   return (
@@ -197,6 +181,16 @@ export function FarmHUD() {
             >
               <WeatherIcon weather={weather} className="h-4 w-4 shrink-0" />
               {WEATHER_LABELS[weather]}
+            </span>
+          </div>
+
+          <div
+            data-testid="hud-location"
+            className="mt-0.5 flex items-center justify-between text-[10px] font-bold tracking-wide text-[#5C4234] sm:text-[11px]"
+          >
+            <span>{getWorldMap(activeMapId).name}</span>
+            <span className="hidden text-[#8B6B4F] sm:inline">
+              {activeMapId === 'hillside_farm' ? 'East trail → Village' : 'West trail ← Farm'}
             </span>
           </div>
 
@@ -643,6 +637,9 @@ export function FarmHUD() {
       {/* MODALS */}
       {activeDryingRackId !== null && <DryingRackModal />}
       {roasterModalOpen && <RoasterModal />}
+      {marketModalOpen && <MarketStallModal />}
+      {supplyModalOpen && <FarmSupplyModal />}
+      {activeDialogueRegularId !== null && <DialogueModal />}
       {cityModalOpen && <CityModal />}
       {backpackModalOpen && <BackpackModal />}
       {activeChestId !== null && <ChestModal />}

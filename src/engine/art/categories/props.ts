@@ -77,8 +77,13 @@ export function appendDryingRackContent(
   const woodDark = shiftHex(PALETTE.woodDark, woodShift * 0.7, woodShift * 0.5, 0);
   const seamCol = darkenHex(woodDark, 0.72);
 
-  // Legs with tapered bottom ground contact + subtle grain splits
+  // Tight single-pass cool-umber micro-occlusion pools directly beneath all 4 leg contact points
+  // (FarmStage disables the redundant generic AO core for drying racks to prevent double-darkening)
   const legsG = new Graphics();
+  legsG.ellipse(27.5 + offsetX, 79.5 + offsetY, 6.2, 2.7).fill({ color: 0x221c12, alpha: 0.4 });
+  legsG.ellipse(108.5 + offsetX, 79.5 + offsetY, 6.2, 2.7).fill({ color: 0x221c12, alpha: 0.4 });
+  legsG.ellipse(19.5 + offsetX, 87.5 + offsetY, 7.8, 3.3).fill({ color: 0x221c12, alpha: 0.44 });
+  legsG.ellipse(116.5 + offsetX, 87.5 + offsetY, 7.8, 3.3).fill({ color: 0x221c12, alpha: 0.44 });
   // Back 2 legs
   legsG.rect(24 + offsetX, 50 + offsetY, 7, 29).fill(0x694224).stroke(tier1Stroke(1.9));
   legsG.rect(105 + offsetX, 50 + offsetY, 7, 29).fill(0x694224).stroke(tier1Stroke(1.9));
@@ -278,8 +283,11 @@ function bakeRoaster(renderer: Renderer, washLib: SurfaceWashLibrary): Texture {
   const cx = 64;
   const root = new Container();
 
-  // Heavy cast-iron bolted mounting feet resting on ground
+  // Tight single-pass cool-umber micro-occlusion pools under bolted cast-iron feet & control box
   const feetG = new Graphics();
+  feetG.ellipse(cx - 18, 106.5, 9.5, 3.4).fill({ color: 0x221c12, alpha: 0.44 });
+  feetG.ellipse(cx + 14, 106.5, 9.5, 3.4).fill({ color: 0x221c12, alpha: 0.44 });
+  feetG.ellipse(cx + 35, 104.2, 13.5, 3.6).fill({ color: 0x221c12, alpha: 0.38 });
   feetG.roundRect(cx - 24, 98, 12, 9, 2).fill(0x52565b).stroke(tier1Stroke(1.9));
   feetG.roundRect(cx + 8, 98, 12, 9, 2).fill(0x52565b).stroke(tier1Stroke(1.9));
   feetG.circle(cx - 18, 102, 1.3).fill(0xb8bec4);
@@ -443,6 +451,13 @@ function bakeStorageChest(
   const woodLight = shiftHex(PALETTE.woodLight, shift, shift * 0.7, 0);
   const seamCol = darkenHex(woodMid, 0.62);
 
+  // Tight single-pass micro-occlusion directly under chest front edge & iron corner brackets
+  const aoG = new Graphics();
+  aoG.ellipse(32, 60.0, 25.5, 3.8).fill({ color: 0x221c12, alpha: 0.36 });
+  aoG.ellipse(9.5, 59.8, 7.2, 2.8).fill({ color: 0x1c160e, alpha: 0.44 });
+  aoG.ellipse(54.5, 59.8, 7.2, 2.8).fill({ color: 0x1c160e, alpha: 0.44 });
+  root.addChild(aoG);
+
   // Lower cedar trunk body (y=24..60, w=54) with broken bottom ink & plank wear
   const bodyPts = organicRoundedRectPoints(5, 24, 54, 36, 6, seed + 1, 0.55);
   drawWashedShape(root, washLib, {
@@ -529,6 +544,11 @@ function bakeSignpost(renderer: Renderer, washLib: SurfaceWashLibrary): Texture 
   const w = du(ASSET_SCALE_SPECS.signpost.canvasWidthDu); // 72
   const h = du(ASSET_SCALE_SPECS.signpost.canvasHeightDu); // 72
   const root = new Container();
+
+  // Tight single-pass micro-occlusion pool directly beneath the signpost timber base
+  const postAoG = new Graphics();
+  postAoG.ellipse(35.5, 66.2, 9.8, 3.6).fill({ color: 0x221c12, alpha: 0.44 });
+  root.addChild(postAoG);
 
   const postPts = organicRoundedRectPoints(30, 8, 11, 58, 3, 9401, 0.4);
   drawWashedShape(root, washLib, {

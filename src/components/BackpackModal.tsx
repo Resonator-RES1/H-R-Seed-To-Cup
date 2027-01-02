@@ -6,6 +6,7 @@ import {
   getSlotItemCount,
   getToolKindForItem,
   getUsedSlotCount,
+  isRoastedCoffeeItem,
   isToolItem,
 } from '../data/items';
 import {
@@ -13,6 +14,7 @@ import {
   BACKPACK_LARGE_CAPACITY,
   HOTBAR_SLOTS,
   UPGRADE_COSTS,
+  formatProcessingMethod,
 } from '../engine/worldConfig';
 import { useGameStore } from '../state/gameStore';
 import { BackpackIcon, ItemIcon } from './ItemIcons';
@@ -35,6 +37,7 @@ export function BackpackModal() {
   const swapBackpackSlots = useGameStore((s) => s.swapBackpackSlots);
   const splitBackpackSlot = useGameStore((s) => s.splitBackpackSlot);
   const craftRecipe = useGameStore((s) => s.craftRecipe);
+  const craftHouseBlend = useGameStore((s) => s.craftHouseBlend);
   const enterPlacementMode = useGameStore((s) => s.enterPlacementMode);
 
   const [hoveredSlotIdx, setHoveredSlotIdx] = useState<number | null>(null);
@@ -49,6 +52,11 @@ export function BackpackModal() {
   const woodCount = getSlotItemCount(backpackSlots, 'wood');
   const stoneCount = getSlotItemCount(backpackSlots, 'stone');
   const fiberCount = getSlotItemCount(backpackSlots, 'fiber');
+  const singleOriginRoastedKg = backpackSlots.reduce((sum, s) => {
+    if (!s || s.itemId === 'house_blend' || !isRoastedCoffeeItem(s.itemId)) return sum;
+    return sum + s.qty;
+  }, 0);
+  const houseBlendCount = getSlotItemCount(backpackSlots, 'house_blend');
 
   const inspectIdx = heldSlotIdx ?? hoveredSlotIdx ?? selectedSlotIdx;
   const inspectedSlot =
@@ -312,7 +320,7 @@ export function BackpackModal() {
                 : 'border-2 border-transparent text-[#2B1B17] hover:bg-[#F5E8CE]'
             }`}
           >
-            WORKBENCH CRAFTING ({CRAFTING_RECIPES.length})
+            WORKBENCH CRAFTING ({CRAFTING_RECIPES.length + 1})
           </button>
         </div>
 
@@ -452,6 +460,14 @@ export function BackpackModal() {
                           <span className="shrink-0 text-[#7D5308]">Grade</span>
                           <span className="text-right font-extrabold text-[#8E650C]">
                             ★ Specialty (+40% · +2 Rep)
+                          </span>
+                        </div>
+                      )}
+                      {inspectedSlot.processMethod && (
+                        <div className="flex justify-between">
+                          <span className="text-[#5C4234]">Process</span>
+                          <span className="font-extrabold text-[#255C46]">
+                            {formatProcessingMethod(inspectedSlot.processMethod)}
                           </span>
                         </div>
                       )}
@@ -615,6 +631,54 @@ export function BackpackModal() {
                   </article>
                 );
               })}
+
+              {/* Modular Artisan Coffee Blending Recipe: Highland House Blend (2 kg) */}
+              <article
+                data-testid="recipe-card-house_blend"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-[#2B1B17] bg-[#FAF0D1] p-3.5"
+              >
+                <div className="flex min-w-0 flex-1 items-start gap-3">
+                  <div className="flex h-13 w-13 shrink-0 items-center justify-center rounded-xl border-2 border-[#2B1B17] bg-[#FBF3E2]">
+                    <ItemIcon itemId="house_blend" className="h-10 w-10" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-baseline gap-2">
+                      <h3 className="font-display text-base font-extrabold text-[#2B1B17]">
+                        Highland House Blend (2 kg)
+                      </h3>
+                      {houseBlendCount > 0 && (
+                        <span className="font-mono-num text-[11px] font-extrabold text-[#255C46]">
+                          · In Pack: {houseBlendCount} kg
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-xs font-semibold text-[#5C4234]">
+                      Marry any 2 kg of roasted coffee into a balanced house blend loved by Gideon
+                      and Tamsin in Highland Village.
+                    </p>
+                    <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] font-extrabold">
+                      <span
+                        className={`font-mono-num inline-flex items-center gap-1 ${
+                          singleOriginRoastedKg >= 2 ? 'text-[#255C46]' : 'text-[#A03B24]'
+                        }`}
+                      >
+                        <ItemIcon itemId="roast_medium" className="h-4 w-4" />
+                        Any Roasted Coffee {singleOriginRoastedKg}/2 kg
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={singleOriginRoastedKg < 2}
+                  data-testid="craft-btn-house_blend"
+                  onClick={() => craftHouseBlend()}
+                  className="terracotta-btn min-h-[42px] cursor-pointer rounded-xl px-4 py-2 text-xs font-extrabold whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45 sm:text-sm"
+                >
+                  BLEND
+                </button>
+              </article>
             </div>
           )}
         </div>

@@ -3,8 +3,20 @@ import { formatClock } from '../engine/simulation';
 import { formatSeasonName } from '../engine/worldConfig';
 import { formatSavedBadge } from '../state/saveManager';
 import { useGameStore } from '../state/gameStore';
+import {
+  CheckSealIcon,
+  ChevronIcon,
+  DoorExitIcon,
+  KeyboardIcon,
+  PlayIcon,
+  SaveQuillIcon,
+  SparkClockIcon,
+  SpeakerIcon,
+  SproutIcon,
+} from './MenuIcons';
+import { ModalFrame } from './ModalFrame';
 
-const SHORTCUTS = [
+export const SHORTCUTS = [
   { keys: 'WASD / Arrows', action: 'Move Farmer' },
   { keys: 'Space / E / Click', action: 'Use Equipped Item / Interact / Place' },
   { keys: '1–9, 0 / Wheel', action: 'Select Hotbar Slot (10 Slots)' },
@@ -23,11 +35,13 @@ export function PauseModal() {
   const weather = useGameStore((s) => s.weather);
   const soundVolume = useGameStore((s) => s.soundVolume);
   const muted = useGameStore((s) => s.muted);
+  const animationTimingMode = useGameStore((s) => s.animationTimingMode);
   const lastSavedMeta = useGameStore((s) => s.lastSavedMeta);
 
   const setGamePhase = useGameStore((s) => s.setGamePhase);
   const saveGameNow = useGameStore((s) => s.saveGameNow);
   const setSoundVolume = useGameStore((s) => s.setSoundVolume);
+  const setAnimationTimingMode = useGameStore((s) => s.setAnimationTimingMode);
   const toggleMute = useGameStore((s) => s.toggleMute);
   const resetFarm = useGameStore((s) => s.resetFarm);
 
@@ -39,154 +53,202 @@ export function PauseModal() {
   const weatherLabel = weather[0].toUpperCase() + weather.slice(1);
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="pause-modal-title"
-      data-testid="pause-modal"
-      className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-[#2B1B17]/55 p-3 sm:p-4"
+    <ModalFrame
+      titleId="pause-modal-title"
+      title="Game Paused"
+      subtitle={`${formatSeasonName(season)} · Day ${seasonDay} · ${formatClock(timeMinutes)} · ${weatherLabel}`}
+      dialogTestId="pause-modal"
+      maxWidthClass="max-w-md"
+      onClose={() => setGamePhase('playing')}
+      closeLabel="Resume Farm"
     >
-      <div className="journal-sheet flex max-h-[92vh] w-full max-w-md flex-col overflow-y-auto rounded-2xl p-4 text-[#2B1B17] sm:p-5">
-        <div className="text-center">
-          <h2 id="pause-modal-title" className="font-display text-2xl font-extrabold tracking-wide">
-            GAME PAUSED
-          </h2>
-          <p className="font-mono-num mt-0.5 text-xs font-bold text-[#5C4234]">
-            {formatSeasonName(season)} · Day {seasonDay} · {formatClock(timeMinutes)} ·{' '}
-            {weatherLabel}
-          </p>
+      {/* Save status line */}
+      <div
+        data-testid="pause-save-badge"
+        className="mb-3.5 flex items-center justify-center gap-1.5 text-xs font-bold text-[#1C5D49]"
+      >
+        <CheckSealIcon className="h-4 w-4 shrink-0" />
+        <span>{savedBadgeText}</span>
+      </div>
 
-          {/* Auto-Save Status Line */}
-          <div
-            data-testid="pause-save-badge"
-            className="mt-2 inline-flex items-center gap-1.5 text-xs font-extrabold text-[#255C46]"
-          >
-            <span>✓</span>
-            <span>{savedBadgeText}</span>
+      {/* Primary actions */}
+      <div className="flex flex-col gap-2">
+        <button
+          type="button"
+          data-testid="pause-resume-btn"
+          onClick={() => setGamePhase('playing')}
+          className="terracotta-btn font-display flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl px-5 py-2 text-base font-bold tracking-wide whitespace-nowrap"
+        >
+          <PlayIcon className="h-4 w-4 shrink-0" />
+          <span>Resume Farm</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="pause-save-btn"
+          onClick={() => saveGameNow('manual')}
+          className="journal-btn flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl px-5 py-2 text-sm font-extrabold whitespace-nowrap"
+        >
+          <SaveQuillIcon className="h-4 w-4 shrink-0" />
+          <span>Save Game Now</span>
+        </button>
+      </div>
+
+      <div className="journal-divider my-4" />
+
+      {/* Audio & Animation Timing Controls (clean open rows, zero nested borders) */}
+      <div className="flex flex-col gap-3.5">
+        <div>
+          <div className="flex items-center justify-between text-xs font-extrabold text-[#2B1B17]">
+            <label htmlFor="pause-volume-input" className="flex items-center gap-2">
+              <SpeakerIcon muted={muted} className="h-4 w-4 shrink-0" />
+              <span>Sound Volume</span>
+            </label>
+            <div className="flex items-center gap-2.5">
+              <span className="font-mono-num text-[#5C4234]">{volumePct}%</span>
+              <button
+                type="button"
+                onClick={() => toggleMute()}
+                className="journal-btn min-h-[30px] cursor-pointer rounded-lg px-2.5 py-0.5 text-[11px] font-extrabold whitespace-nowrap"
+              >
+                {muted ? 'Unmute' : 'Mute'}
+              </button>
+            </div>
+          </div>
+          <input
+            id="pause-volume-input"
+            data-testid="pause-volume-slider"
+            type="range"
+            min={0}
+            max={100}
+            step={5}
+            value={volumePct}
+            onChange={(e) => setSoundVolume(Number(e.target.value) / 100)}
+            className="mt-2 h-2 w-full cursor-pointer accent-[#C4512D]"
+          />
+        </div>
+
+        <div data-testid="pause-animation-timing">
+          <div className="flex items-center justify-between text-xs font-extrabold text-[#2B1B17]">
+            <span className="flex items-center gap-2">
+              <SparkClockIcon className="h-4 w-4 shrink-0" />
+              <span>Animation Timing</span>
+            </span>
+            <span className="text-[11px] font-semibold text-[#5C4234]">
+              {animationTimingMode === 'stepped' ? 'On Twos · 60 FPS Move' : 'Native 60 FPS'}
+            </span>
+          </div>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              data-testid="timing-mode-stepped"
+              onClick={() => setAnimationTimingMode('stepped')}
+              className={`min-h-[40px] cursor-pointer rounded-xl border-2 px-3 py-1.5 text-xs font-extrabold whitespace-nowrap transition-colors ${
+                animationTimingMode === 'stepped'
+                  ? 'border-[#2B1B17] bg-[#C4512D] text-[#FFF9ED] shadow-[0_2px_0_#2B1B17]'
+                  : 'border-[#2B1B17]/40 bg-[#FFF9ED] text-[#4B362C] hover:bg-white'
+              }`}
+            >
+              Storybook (Stepped)
+            </button>
+            <button
+              type="button"
+              data-testid="timing-mode-smooth"
+              onClick={() => setAnimationTimingMode('smooth')}
+              className={`min-h-[40px] cursor-pointer rounded-xl border-2 px-3 py-1.5 text-xs font-extrabold whitespace-nowrap transition-colors ${
+                animationTimingMode === 'smooth'
+                  ? 'border-[#2B1B17] bg-[#C4512D] text-[#FFF9ED] shadow-[0_2px_0_#2B1B17]'
+                  : 'border-[#2B1B17]/40 bg-[#FFF9ED] text-[#4B362C] hover:bg-white'
+              }`}
+            >
+              Smooth (60 FPS)
+            </button>
           </div>
         </div>
 
-        {/* Primary Action Stack */}
-        <div className="mt-3.5 flex flex-col gap-2">
-          <button
-            type="button"
-            data-testid="pause-resume-btn"
-            onClick={() => setGamePhase('playing')}
-            className="terracotta-btn w-full cursor-pointer rounded-xl py-2 text-sm font-extrabold tracking-wide"
-          >
-            RESUME FARM
-          </button>
-
-          <button
-            type="button"
-            data-testid="pause-save-btn"
-            onClick={() => saveGameNow('manual')}
-            className="journal-btn w-full cursor-pointer rounded-xl py-2 text-sm font-extrabold"
-          >
-            SAVE GAME NOW
-          </button>
-
+        <div>
           <button
             type="button"
             data-testid="pause-controls-toggle"
             onClick={() => setShowControls((v) => !v)}
-            className="journal-btn flex w-full cursor-pointer items-center justify-between rounded-xl px-4 py-2 text-sm font-extrabold"
+            className="flex min-h-[38px] w-full cursor-pointer items-center justify-between text-xs font-extrabold text-[#2B1B17]"
           >
-            <span>CONTROLS &amp; SHORTCUTS</span>
-            <span>{showControls ? '▲' : '▼'}</span>
+            <span className="flex items-center gap-2">
+              <KeyboardIcon className="h-4 w-4 shrink-0" />
+              <span>Controls &amp; Shortcuts</span>
+            </span>
+            <ChevronIcon up={showControls} className="h-4 w-4 text-[#5C4234]" />
           </button>
 
           {showControls && (
             <div
               data-testid="pause-controls-sheet"
-              className="grid grid-cols-1 gap-1 rounded-xl border-2 border-[#2B1B17] bg-[#F5E8CE] px-3 py-2 text-[11px]"
+              className="mt-1.5 flex flex-col divide-y divide-[#D7C2A0]/60 text-[11px]"
             >
               {SHORTCUTS.map((s) => (
-                <div key={s.keys} className="flex items-center justify-between gap-2">
-                  <kbd className="rounded border border-[#2B1B17] bg-[#FBF1DE] px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-[#2B1B17]">
+                <div key={s.keys} className="flex items-center justify-between gap-2 py-1.5">
+                  <kbd className="rounded-md border border-[#2B1B17]/50 bg-[#FFF9ED] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#2B1B17] whitespace-nowrap">
                     {s.keys}
                   </kbd>
-                  <span className="text-right font-bold text-[#4B362C]">{s.action}</span>
+                  <span className="text-right font-semibold text-[#4B362C]">{s.action}</span>
                 </div>
               ))}
             </div>
           )}
-
-          {/* Sound Volume Control */}
-          <div className="rounded-xl border-2 border-[#2B1B17] bg-[#F5E8CE] px-3.5 py-2">
-            <div className="flex items-center justify-between text-xs font-extrabold">
-              <label htmlFor="pause-volume-input">SOUND VOLUME</label>
-              <div className="flex items-center gap-2">
-                <span className="tabular-nums text-[#5B4136]">{volumePct}%</span>
-                <button
-                  type="button"
-                  onClick={() => toggleMute()}
-                  className="cursor-pointer rounded-md border border-[#2B1B17] bg-[#FBF1DE] px-2 py-0.5 text-[10px] font-extrabold"
-                >
-                  {muted ? 'Unmute' : 'Mute'}
-                </button>
-              </div>
-            </div>
-            <input
-              id="pause-volume-input"
-              data-testid="pause-volume-slider"
-              type="range"
-              min={0}
-              max={100}
-              step={5}
-              value={volumePct}
-              onChange={(e) => setSoundVolume(Number(e.target.value) / 100)}
-              className="mt-1.5 h-2 w-full cursor-pointer accent-[#C4512D]"
-            />
-          </div>
-
-          {/* New Farm / Reset with Confirmation Step */}
-          {!confirmReset ? (
-            <button
-              type="button"
-              data-testid="pause-reset-btn"
-              onClick={() => setConfirmReset(true)}
-              className="journal-btn w-full cursor-pointer rounded-xl py-2 text-sm font-extrabold text-[#8B3A22]"
-            >
-              NEW FARM / RESET
-            </button>
-          ) : (
-            <div className="rounded-xl border-2 border-[#C4512D] bg-[#FBE7E0] p-3 text-center">
-              <p className="text-xs font-extrabold text-[#8B3A22]">
-                Start a brand-new farm? This overwrites your saved farm.
-              </p>
-              <div className="mt-2.5 grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setConfirmReset(false)}
-                  className="journal-btn cursor-pointer rounded-lg py-1.5 text-xs font-extrabold"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  data-testid="pause-reset-confirm-btn"
-                  onClick={() => {
-                    setConfirmReset(false);
-                    resetFarm();
-                  }}
-                  className="terracotta-btn cursor-pointer rounded-lg py-1.5 text-xs font-extrabold"
-                >
-                  Confirm Reset
-                </button>
-              </div>
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setGamePhase('title')}
-            className="mt-1 cursor-pointer py-1 text-center text-xs font-extrabold text-[#5B4136] hover:text-[#2B1B17]"
-          >
-            Return to Title Screen
-          </button>
         </div>
       </div>
-    </div>
+
+      <div className="journal-divider my-4" />
+
+      {/* Secondary Actions */}
+      <div className="flex flex-col gap-2">
+        {!confirmReset ? (
+          <button
+            type="button"
+            data-testid="pause-reset-btn"
+            onClick={() => setConfirmReset(true)}
+            className="journal-btn flex min-h-[40px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-extrabold text-[#9E3C1E] whitespace-nowrap sm:text-sm"
+          >
+            <SproutIcon className="h-4 w-4 shrink-0" />
+            <span>New Farm / Reset</span>
+          </button>
+        ) : (
+          <div className="rounded-xl bg-[#F6DDD3] p-3 text-center">
+            <p className="text-xs font-extrabold text-[#8B3A22]">
+              Start a brand-new farm? This overwrites your saved farm.
+            </p>
+            <div className="mt-2.5 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmReset(false)}
+                className="journal-btn min-h-[38px] cursor-pointer rounded-lg px-3 py-1.5 text-xs font-extrabold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="pause-reset-confirm-btn"
+                onClick={() => {
+                  setConfirmReset(false);
+                  resetFarm();
+                }}
+                className="terracotta-btn min-h-[38px] cursor-pointer rounded-lg px-3 py-1.5 text-xs font-extrabold"
+              >
+                Confirm Reset
+              </button>
+            </div>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setGamePhase('title')}
+          className="flex min-h-[38px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl py-1.5 text-xs font-extrabold text-[#5C4234] transition-colors hover:bg-[#EFE0C2] hover:text-[#2B1B17]"
+        >
+          <DoorExitIcon className="h-4 w-4 shrink-0" />
+          <span>Return to Title Screen</span>
+        </button>
+      </div>
+    </ModalFrame>
   );
 }

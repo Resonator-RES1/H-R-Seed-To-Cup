@@ -1,6 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  ASSET_CATALOG,
+  ASSET_DOMAINS,
+  getAssetCatalogEntry,
+  getAssetsByDomain,
+  getCharacterPartEntries,
+  listDomainSummary,
+} from '../data/assetCatalog';
+import {
+  CHARACTER_COLOR_PRESETS,
+  DEFAULT_CHARACTER_APPEARANCE,
+  appearanceEquals,
+  deriveBlushHex,
+  derivePartPalette,
+  sanitizeCharacterAppearance,
+} from '../data/characterAppearance';
+import {
   CORE_TOOL_ITEM_IDS,
   addItemToSlots,
   getSlotItemCount,
@@ -10,8 +26,36 @@ import {
   transferSlotItem,
 } from '../data/items';
 import { HILLSIDE_FARM_MAP, getMapLandmarks, getTileFlags } from '../data/maps/hillsideFarm';
+import { HIGHLAND_TOWN_MAP } from '../data/maps/highlandTown';
+import {
+  WORLD_MAPS,
+  buildTilesFromWorldMap,
+  findBuildingAt,
+  findMailboxAt,
+  findWarpAt,
+  getWorldMap,
+} from '../data/maps/mapRegistry';
+import {
+  REGULAR_IDS,
+  REGULARS_CATALOG,
+  evaluateRegularCoffeeMatch,
+  getRegularGreeting,
+} from '../data/regulars';
+import {
+  createRegularPose,
+  evaluateRegularPosition,
+  getLegDurationMinutes,
+} from './regularSchedules';
 import { SAVE_SCHEMA_VERSION, parseFarmSave, serializeFarmSave } from '../state/saveManager';
 import { computeDuskFactor } from './atmospherePass';
+import {
+  STEPPED_FPS,
+  SteppedClock,
+  classifyFootstepSurface,
+  computeStreamAttenuation,
+  computeSunTintCurve,
+  quantizeTime,
+} from './steppedClock';
 import {
   getHotbarIndexForAction,
   getMoveVectorFromActions,
@@ -19,6 +63,12 @@ import {
   mapKeyCodeToAction,
 } from './input';
 import { createSeededRng, createStateRng, fbm2D, hashSeed, valueNoise2D } from './prng';
+import {
+  STREAM_MIN_HALF_WIDTH,
+  getRiverBankX,
+  getRiverCenterX,
+  sampleRiverSpan,
+} from './art/riverSpline';
 import {
   ASSET_SCALE_SPECS,
   BIT_E,
@@ -60,8 +110,12 @@ import {
 import {
   SimulationState,
   STRIDE_FREQ,
+  advanceCropsDay,
   advanceDayState,
+  advanceEnvironmentDay,
+  advanceMachinesDay,
   createFarmerLocomotionState,
+  recoverCharacterDay,
   resolveFacingDirection,
   stepFarmerLocomotion,
   brewCoffeeState,
@@ -70,9 +124,11 @@ import {
   canPlaceObjectAt,
   collectDryingRackState,
   completeRoastState,
+  craftHouseBlendState,
   craftRecipeState,
   createInitialBackpackSlots,
   cycleHotbarRowState,
+  deliverCoffeeToRegularState,
   executeEquippedSlotAt,
   executeToolAt,
   findTilePath,
@@ -84,8 +140,11 @@ import {
   placeObjectAtState,
   rakeDryingRackState,
   resolveMovement,
+  setActiveMapState,
   slotsFromLegacyInventory,
   syncDerivedInventory,
+  syncSimulationDomains,
+  updateCharacterAppearanceState,
   worldToTile,
 } from './simulation';
 import {
@@ -169,7 +228,7 @@ function makeState(overrides: Partial<SimulationState> = {}): SimulationState {
     (inv.upgrades.largeBackpack ? BACKPACK_LARGE_CAPACITY : BACKPACK_BASE_CAPACITY);
   const slots = overrides.backpackSlots ?? slotsFromLegacyInventory(inv, capacity);
 
-  return {
+  return syncSimulationDomains({
     mapId: HILLSIDE_FARM_MAP.id,
     day: 1,
     season: 'spring',
@@ -199,7 +258,7 @@ function makeState(overrides: Partial<SimulationState> = {}): SimulationState {
     ...overrides,
     backpackSlots: slots,
     inventory: syncDerivedInventory(slots, inv.upgrades),
-  };
+  });
 }
 
 function withAddedItem(
@@ -1089,7 +1148,7 @@ test('Unified 10-slot hotbar, Tab row-cycling, swap/merge/split, lock-sort, tool
   assert.equal(HOTBAR_SLOTS, 10);
   assert.equal(BACKPACK_BASE_CAPACITY, 10);
   assert.equal(BACKPACK_LARGE_CAPACITY, 20);
-  assert.equal(SAVE_SCHEMA_VERSION, 2);
+  assert.equal(SAVE_SCHEMA_VERSION, 4);
 
   // Input mapping covers 1..0 hotbar, Tab row cycle, and I/B journal toggle
   assert.equal(mapKeyCodeToAction('Digit0'), 'SELECT_HOTBAR_10');
@@ -1392,4 +1451,737 @@ test('8-bit inner-corner cobblestone bitmask detects concave L-turns, T-junction
   assert.equal(ASSET_SCALE_SPECS.terrace_wall.canvasHeightDu, 24);
   assert.doesNotThrow(() => assertScaleBudgetValid(ASSET_SCALE_SPECS));
 });
+
+test('shared riverSpline helper stays deterministic, smooth, and strictly ordered across map height & bleed', () => {
+  let prevCenter = getRiverCenterX(-144);
+  for (let wy = -144; wy <= 1080; wy += 16) {
+    const cx = getRiverCenterX(wy);
+    const span = sampleRiverSpan(wy);
+    // Determinism check
+    assert.equal(getRiverBankX(wy, 'left', 'outer'), span.leftOuter);
+    assert.equal(getRiverBankX(wy, 'left', 'inner'), span.leftInner);
+    assert.equal(getRiverBankX(wy, 'right', 'inner'), span.rightInner);
+    assert.equal(getRiverBankX(wy, 'right', 'outer'), span.rightOuter);
+    // Strict monotonic separation
+    assert.ok(span.leftOuter < span.leftInner, `outerL < innerL violated at y=${wy}`);
+    assert.ok(span.leftInner < span.rightInner, `innerL < innerR violated at y=${wy}`);
+    assert.ok(span.rightInner < span.rightOuter, `innerR < outerR violated at y=${wy}`);
+    // Minimum channel width
+    assert.ok(
+      span.width >= STREAM_MIN_HALF_WIDTH * 2 - 1e-6,
+      `channel width too narrow (${span.width}) at y=${wy}`
+    );
+    // Smooth low-frequency drift (no jagged straight-line jumps across 16px steps)
+    if (wy > -144) {
+      assert.ok(
+        Math.abs(cx - prevCenter) < 6,
+        `river centerline jumped ${Math.abs(cx - prevCenter)} at y=${wy}`
+      );
+    }
+    prevCenter = cx;
+  }
+});
+
+test('studio-ready assetCatalog covers all 5 canonical gameplay domains cleanly while staying decoupled from scaleBudget categories', () => {
+  assert.deepEqual([...ASSET_DOMAINS], ['machines', 'crops', 'environment', 'structures', 'characters']);
+
+  const summary = listDomainSummary();
+  for (const domain of ASSET_DOMAINS) {
+    const entries = getAssetsByDomain(domain);
+    assert.ok(entries.length > 0, `domain "${domain}" must contain registered assets`);
+    assert.equal(summary[domain].count, entries.length);
+  }
+
+  // Zero duplicate ids and every scaleBudgetKey resolves to a valid ASSET_SCALE_SPECS entry
+  const seen = new Set<string>();
+  for (const entry of ASSET_CATALOG) {
+    assert.equal(seen.has(entry.id), false, `duplicate catalog asset id: ${entry.id}`);
+    seen.add(entry.id);
+    assert.equal(getAssetCatalogEntry(entry.id), entry);
+    assert.ok(
+      ASSET_SCALE_SPECS[entry.scaleBudgetKey],
+      `catalog entry "${entry.id}" points to missing scaleBudgetKey "${entry.scaleBudgetKey}"`
+    );
+  }
+
+  // All 10 modular character part options registered cleanly under characters domain
+  const partEntries = getCharacterPartEntries();
+  assert.equal(partEntries.length, 10);
+  const expectedPartIds = [
+    'char_hair_bob',
+    'char_hair_twin_tails',
+    'char_hair_short_crop',
+    'char_hat_beanie',
+    'char_hat_sun_hat',
+    'char_hat_none',
+    'char_outfit_roaster_apron',
+    'char_outfit_work_vest',
+    'char_pack_leather_pack',
+    'char_pack_none',
+  ];
+  for (const id of expectedPartIds) {
+    const hit = getAssetCatalogEntry(id);
+    assert.ok(hit, `missing modular character catalog entry "${id}"`);
+    assert.equal(hit.domain, 'characters');
+    assert.equal(hit.scaleBudgetKey, 'farmer');
+  }
+});
+
+test('CharacterAppearance schema sanitization and pure mathematical derivePartPalette produce deterministic shading', () => {
+  // Default appearance passes sanitization verbatim
+  assert.equal(
+    appearanceEquals(sanitizeCharacterAppearance(DEFAULT_CHARACTER_APPEARANCE), DEFAULT_CHARACTER_APPEARANCE),
+    true
+  );
+
+  // Invalid style IDs and malformed hex strings safely fall back to defaults while valid hexes normalize to 24-bit numbers
+  const sanitized = sanitizeCharacterAppearance({
+    skinTone: 'not-a-color' as unknown as number,
+    hairStyle: 'mohawk' as never,
+    hairColor: '#2E1E1A' as unknown as number,
+    hatStyle: 'sun_hat',
+    hatColor: '#123' as unknown as number,
+    outfitStyle: 'work_vest',
+    outfitColor: 0x2f5d50,
+    packStyle: 'none',
+    packColor: 0x8a5638,
+  });
+  assert.equal(sanitized.skinTone, DEFAULT_CHARACTER_APPEARANCE.skinTone);
+  assert.equal(sanitized.hairStyle, DEFAULT_CHARACTER_APPEARANCE.hairStyle);
+  assert.equal(sanitized.hairColor, 0x2e1e1a);
+  assert.equal(sanitized.hatStyle, 'sun_hat');
+  assert.equal(sanitized.hatColor, DEFAULT_CHARACTER_APPEARANCE.hatColor);
+  assert.equal(sanitized.outfitStyle, 'work_vest');
+  assert.equal(sanitized.outfitColor, 0x2f5d50);
+  assert.equal(sanitized.packStyle, 'none');
+
+  // Mathematical palette derivation: highlight >= base >= shadow >= strokeInner in luminance, deterministic
+  const luma = (hex: number): number => {
+    const r = (hex >> 16) & 0xff;
+    const g = (hex >> 8) & 0xff;
+    const b = hex & 0xff;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  for (const hex of [
+    ...CHARACTER_COLOR_PRESETS.hairColors,
+    ...CHARACTER_COLOR_PRESETS.hatColors,
+    ...CHARACTER_COLOR_PRESETS.outfitColors,
+    ...CHARACTER_COLOR_PRESETS.skinTones,
+    ...CHARACTER_COLOR_PRESETS.packColors,
+  ]) {
+    const p1 = derivePartPalette(hex);
+    const p2 = derivePartPalette(hex);
+    assert.deepEqual(p1, p2);
+    assert.ok(luma(p1.highlight) >= luma(p1.base), `highlight must be >= base for ${hex.toString(16)}`);
+    assert.ok(luma(p1.shadow) <= luma(p1.base), `shadow must be <= base for ${hex.toString(16)}`);
+    assert.ok(luma(p1.strokeInner) <= luma(p1.shadow), `strokeInner must be <= shadow for ${hex.toString(16)}`);
+    assert.equal(typeof deriveBlushHex(hex), 'number');
+  }
+});
+
+test('Domain lifecycle processors stay isolated and v2 -> v3 + v3 -> v3 saves preserve domain state & CharacterAppearance', () => {
+  // 1. Pure domain processors operate strictly on their own slices
+  const envStep = advanceEnvironmentDay(
+    { season: 'spring', seasonDay: 14, weather: 'sunny', tomorrowWeather: 'rainy' },
+    HILLSIDE_FARM_MAP.id,
+    15,
+    () => 0.2
+  );
+  assert.equal(envStep.seasonChanged, true);
+  assert.equal(envStep.nextEnvironment.season, 'summer');
+  assert.equal(envStep.nextEnvironment.seasonDay, 1);
+  assert.equal(envStep.nextEnvironment.weather, 'rainy');
+
+  // Clear starter crops on a copy so only our test tile at (14, 8) grows
+  const baseTiles = createInitialTiles(HILLSIDE_FARM_MAP).map((row) =>
+    row.map((tile) => ({
+      ...tile,
+      soil: 'none' as 'none' | 'dry' | 'wet',
+      cropStage: null as 0 | 1 | 2 | 3 | null,
+      growthDays: 0,
+    }))
+  );
+  baseTiles[8][14] = {
+    ...baseTiles[8][14],
+    soil: 'wet',
+    cropStage: 0,
+    varietal: 'arabica',
+    growthDays: 1,
+  };
+  const cropsStep = advanceCropsDay(baseTiles, 'sunny');
+  assert.equal(cropsStep.grownCount, 1);
+  assert.equal(cropsStep.nextTiles[8][14].cropStage, 1);
+  assert.equal(cropsStep.nextTiles[8][14].soil, 'dry');
+
+  const machinesStep = advanceMachinesDay(
+    {
+      dryingRack: {
+        status: 'drying',
+        batchKg: 6,
+        varietal: 'bourbon',
+        daysRemaining: 1,
+        totalDays: 2,
+        evenlyDried: true,
+        rakedToday: true,
+      },
+      extraDryingRacks: {},
+      chests: {},
+      placedMachines: [],
+    },
+    'spring',
+    'sunny',
+    false
+  );
+  assert.equal(machinesStep.curedBeansKg, 6);
+  assert.equal(machinesStep.nextMachines.dryingRack.status, 'ready');
+  assert.equal(machinesStep.nextMachines.dryingRack.rakedToday, false);
+
+  // 2. CharacterAppearance update persists across day rollover without leaking across domains
+  let state = makeState({ day: 4, coins: 500 });
+  state = updateCharacterAppearanceState(state, {
+    hairStyle: 'twin_tails',
+    hairColor: 0x9c4c34,
+    hatStyle: 'sun_hat',
+    hatColor: 0xd9b574,
+    outfitStyle: 'work_vest',
+    outfitColor: 0x2f5d50,
+    packStyle: 'none',
+  });
+  const recovered = recoverCharacterDay(state.characters, state.inventory.upgrades);
+  assert.equal(recovered.energy, MAX_ENERGY);
+  assert.equal(recovered.appearance.hairStyle, 'twin_tails');
+  assert.equal(recovered.appearance.hatStyle, 'sun_hat');
+
+  const rolled = advanceDayState(state, () => 0.25).nextState;
+  assert.equal(rolled.characters.appearance.hairStyle, 'twin_tails');
+  assert.equal(rolled.characters.appearance.outfitStyle, 'work_vest');
+  assert.equal(rolled.characters.appearance.packStyle, 'none');
+
+  // 3. Schema v4 serialization emits nested domains and round-trips custom CharacterAppearance
+  const rawV4 = serializeFarmSave(rolled, { mode: 'manual', soundVolume: 0.65, muted: false });
+  assert.equal(rawV4.schemaVersion, 4);
+  assert.equal(rawV4.environment.season, rolled.season);
+  assert.equal(rawV4.characters.appearance.hairStyle, 'twin_tails');
+  assert.equal(rawV4.characters.appearance.hatStyle, 'sun_hat');
+  assert.equal(rawV4.characters.appearance.outfitStyle, 'work_vest');
+  assert.equal(rawV4.characters.appearance.packStyle, 'none');
+
+  const parsedV4 = parseFarmSave(JSON.stringify(rawV4));
+  assert.ok(parsedV4, 'v4 domain-grouped save must parse cleanly');
+  assert.equal(parsedV4.sim.characters?.appearance.hairStyle, 'twin_tails');
+  assert.equal(parsedV4.sim.characters?.appearance.hatColor, 0xd9b574);
+  assert.equal(parsedV4.sim.characters?.appearance.packStyle, 'none');
+
+  // 4. Legacy flat v2 save migrates cleanly into v4 domains with default CharacterAppearance
+  const legacyV2Save = {
+    schemaVersion: 2,
+    meta: { day: 7, timeMinutes: 540, mode: 'auto', savedAtIso: '2026-06-01T00:00:00.000Z' },
+    soundVolume: 0.8,
+    muted: false,
+    mapId: HILLSIDE_FARM_MAP.id,
+    day: 7,
+    season: 'summer',
+    seasonDay: 2,
+    timeMinutes: 540,
+    weather: 'misty',
+    tomorrowWeather: 'sunny',
+    reputation: 18,
+    energy: 88,
+    coins: 610,
+    backpackCapacity: BACKPACK_BASE_CAPACITY,
+    backpackSlots: createInitialBackpackSlots(BACKPACK_BASE_CAPACITY),
+    upgrades: state.inventory.upgrades,
+    activeHotbarRow: 0,
+    activeHotbarCol: 2,
+    lockHotbarOnSort: true,
+    activeToolIndex: 2,
+    activeSeedVarietal: 'bourbon',
+    waterLevel: 90,
+    dryingRack: createEmptyDryingRack(),
+    placedObjects: [],
+    extraDryingRacks: {},
+    chests: {},
+    caffeinatedMinutesRemaining: 45,
+    orders: generateDailyOrders(7, 18),
+    tiles: createInitialTiles(HILLSIDE_FARM_MAP),
+  };
+  const migratedV4 = parseFarmSave(JSON.stringify(legacyV2Save));
+  assert.ok(migratedV4, 'v2 flat save must migrate cleanly to v4');
+  assert.equal(migratedV4.sim.environment?.season, 'summer');
+  assert.equal(migratedV4.sim.environment?.weather, 'misty');
+  assert.equal(migratedV4.sim.crops?.activeSeedVarietal, 'bourbon');
+  assert.equal(migratedV4.sim.characters?.energy, 88);
+  assert.equal(migratedV4.sim.characters?.caffeinatedMinutesRemaining, 45);
+  assert.equal(
+    appearanceEquals(migratedV4.sim.characters!.appearance, DEFAULT_CHARACTER_APPEARANCE),
+    true,
+    'migrated v2 save must default missing CharacterAppearance cleanly'
+  );
+});
+
+test('Phase 7A: multi-location map registry, warp landing walkability, and Highland Village 48x36 waypoint walkability', () => {
+  assert.equal(WORLD_MAPS.hillside_farm.cols, 24);
+  assert.equal(WORLD_MAPS.hillside_farm.rows, 16);
+  assert.equal(WORLD_MAPS.highland_town.cols, 48);
+  assert.equal(WORLD_MAPS.highland_town.rows, 36);
+
+  const farmTiles = buildTilesFromWorldMap(getWorldMap('hillside_farm'));
+  const townTiles = buildTilesFromWorldMap(getWorldMap('highland_town'));
+
+  // Every warp on Hillside Farm must exist, target Highland Town, and land on a walkable tile
+  assert.ok(HILLSIDE_FARM_MAP.warps.length > 0, 'farm must expose east trailhead warps');
+  for (const w of HILLSIDE_FARM_MAP.warps) {
+    assert.equal(findWarpAt(HILLSIDE_FARM_MAP, w.tx, w.ty), w);
+    assert.equal(w.targetMap, 'highland_town');
+    assert.equal(
+      isTileWalkable(farmTiles, w.tx, w.ty),
+      true,
+      `farm warp trigger (${w.tx},${w.ty}) must be walkable`
+    );
+    assert.equal(
+      isTileWalkable(townTiles, w.targetTx, w.targetTy),
+      true,
+      `town landing (${w.targetTx},${w.targetTy}) must be walkable`
+    );
+    // Landing tile should NOT immediately re-trigger a return warp
+    assert.equal(
+      findWarpAt(HIGHLAND_TOWN_MAP, w.targetTx, w.targetTy),
+      null,
+      `town landing (${w.targetTx},${w.targetTy}) must not sit on a return warp`
+    );
+  }
+
+  // Every warp on Highland Town must return cleanly to walkable Hillside Farm tiles
+  assert.ok(HIGHLAND_TOWN_MAP.warps.length > 0, 'town must expose west trailhead warps');
+  for (const w of HIGHLAND_TOWN_MAP.warps) {
+    assert.equal(findWarpAt(HIGHLAND_TOWN_MAP, w.tx, w.ty), w);
+    assert.equal(w.targetMap, 'hillside_farm');
+    assert.equal(
+      isTileWalkable(townTiles, w.tx, w.ty),
+      true,
+      `town warp trigger (${w.tx},${w.ty}) must be walkable`
+    );
+    assert.equal(
+      isTileWalkable(farmTiles, w.targetTx, w.targetTy),
+      true,
+      `farm landing (${w.targetTx},${w.targetTy}) must be walkable`
+    );
+    assert.equal(
+      findWarpAt(HILLSIDE_FARM_MAP, w.targetTx, w.targetTy),
+      null,
+      `farm landing (${w.targetTx},${w.targetTy}) must not sit on an east warp`
+    );
+  }
+
+  // Every Regular's morningStop and every schedule waypoint must be strictly walkable on Highland Town
+  for (const id of REGULAR_IDS) {
+    const def = REGULARS_CATALOG[id];
+    assert.equal(
+      isTileWalkable(townTiles, def.morningStop.tx, def.morningStop.ty),
+      true,
+      `${def.name} morningStop (${def.morningStop.tx},${def.morningStop.ty}) must be walkable`
+    );
+    for (let li = 0; li < def.scheduleLegs.length; li++) {
+      const leg = def.scheduleLegs[li];
+      for (const wp of leg.waypoints) {
+        assert.equal(
+          isTileWalkable(townTiles, wp.tx, wp.ty),
+          true,
+          `${def.name} leg #${li} waypoint (${wp.tx},${wp.ty}) must be walkable`
+        );
+      }
+    }
+  }
+
+  // All 5 regulars must have distinct Doorstep Mailboxes or bakery/shop homes registered
+  assert.ok((HIGHLAND_TOWN_MAP.mailboxes?.length ?? 0) >= 4);
+  for (const mb of HIGHLAND_TOWN_MAP.mailboxes ?? []) {
+    assert.equal(findMailboxAt(HIGHLAND_TOWN_MAP, mb.tx, mb.ty), mb);
+  }
+  assert.ok(findBuildingAt(HIGHLAND_TOWN_MAP, 17, 13), 'Market Square stalls must be discoverable');
+});
+
+test('Phase 7A: deterministic Regular schedule evaluator interpolates 3-stop daily routines with zero allocations', () => {
+  const maren = REGULARS_CATALOG.maren;
+  const pose = createRegularPose();
+
+  // 08:00 AM -> stationary at morning stop
+  const morningRef = evaluateRegularPosition(maren, 8 * 60, pose);
+  assert.equal(morningRef, pose, 'must mutate and return caller-supplied RegularPose');
+  assert.equal(pose.isWalking, false);
+  assert.equal(pose.tx, maren.morningStop.tx);
+  assert.equal(pose.ty, maren.morningStop.ty);
+  assert.equal(pose.facing, maren.morningStop.facing);
+
+  // Mid-walk along leg 0 (shortly after departure)
+  const leg0 = maren.scheduleLegs[0];
+  const leg0Dur = getLegDurationMinutes(leg0.waypoints);
+  assert.ok(leg0Dur > 2, 'leg 0 must have positive walking duration');
+  evaluateRegularPosition(maren, leg0.departMinutes + leg0Dur * 0.5, pose);
+  assert.equal(pose.isWalking, true);
+  assert.ok(pose.walkPhase > 0, 'walking phase must advance during travel');
+
+  // 12:30 PM -> arrived & standing at Market Square stop
+  evaluateRegularPosition(maren, 12 * 60 + 30, pose);
+  const plazaEnd = leg0.waypoints[leg0.waypoints.length - 1];
+  assert.equal(pose.isWalking, false);
+  assert.equal(pose.tx, plazaEnd.tx);
+  assert.equal(pose.ty, plazaEnd.ty);
+  assert.equal(pose.facing, leg0.arriveFacing);
+
+  // 19:30 PM -> returned home on final leg
+  const finalLeg = maren.scheduleLegs[maren.scheduleLegs.length - 1];
+  const homeEnd = finalLeg.waypoints[finalLeg.waypoints.length - 1];
+  evaluateRegularPosition(maren, 19 * 60 + 30, pose);
+  assert.equal(pose.isWalking, false);
+  assert.equal(pose.tx, homeEnd.tx);
+  assert.equal(pose.ty, homeEnd.ty);
+
+  // Contextual greetings adapt by time of day & friendship hearts
+  assert.equal(getRegularGreeting('maren', 9 * 60, 0), maren.greetings.morning);
+  assert.equal(getRegularGreeting('maren', 13 * 60, 0), maren.greetings.midday);
+  assert.equal(getRegularGreeting('maren', 13 * 60, 4), maren.greetings.warmFriend);
+  assert.equal(getRegularGreeting('maren', 19 * 60, 4), maren.greetings.evening);
+});
+
+test('Phase 7A: House Blend crafting, Regular coffee preference matching, friendship progression, and daily gift cap', () => {
+  // Seed backpack with 2 distinct ★ Specialty roasted bags + 1 Natural Dark Arabica bag
+  let state = makeState({ coins: 200, reputation: 5 });
+  const slots = state.backpackSlots.map((s) => (s ? { ...s } : null));
+  slots[7] = { itemId: 'roast_light', qty: 1, quality: 'specialty', processMethod: 'washed' };
+  slots[8] = { itemId: 'bourbon_roast_medium', qty: 1, quality: 'specialty', processMethod: 'natural' };
+  slots[9] = { itemId: 'roast_dark', qty: 2, processMethod: 'natural' };
+  state = syncSimulationDomains({ ...state, backpackSlots: slots });
+
+  // Craft Highland House Blend from the 2 Specialty roasted bags -> outputs 2 kg Specialty house_blend
+  const blendRes = craftHouseBlendState(state);
+  assert.equal(blendRes.ok, true);
+  assert.equal(blendRes.isSpecialty, true);
+  state = blendRes.nextState;
+
+  const blendIdx = state.backpackSlots.findIndex((s) => s?.itemId === 'house_blend');
+  assert.ok(blendIdx >= 0, 'house_blend stack must be placed into backpack');
+  const blendStack = state.backpackSlots[blendIdx]!;
+  assert.equal(blendStack.qty, 2);
+  assert.equal(blendStack.quality, 'specialty');
+  assert.equal(blendStack.blendId, 'highland_house');
+
+  // Sora loves House Blend + Specialty bonus
+  const soraMatch = evaluateRegularCoffeeMatch('sora', blendStack);
+  assert.equal(soraMatch.valid, true);
+  assert.equal(soraMatch.isFavorite, true);
+  assert.equal(soraMatch.isSpecialty, true);
+  assert.ok(soraMatch.payoutCoins > 50);
+
+  // Maren loves Natural Dark Roast with Natural Process Bonus
+  const darkIdx = state.backpackSlots.findIndex((s) => s?.itemId === 'roast_dark');
+  assert.ok(darkIdx >= 0);
+  const marenMatch = evaluateRegularCoffeeMatch('maren', state.backpackSlots[darkIdx]!);
+  assert.equal(marenMatch.isFavorite, true);
+  assert.equal(marenMatch.matchedProcessBonus, true);
+
+  // Deliver 1 kg House Blend to Sora -> earns coins, +1 Friendship, +1 Rep, sets giftedToday
+  const coinsBefore = state.coins;
+  const repBefore = state.reputation;
+  const del1 = deliverCoffeeToRegularState(state, 'sora', blendIdx);
+  assert.equal(del1.ok, true);
+  assert.equal(del1.coinsEarned, soraMatch.payoutCoins);
+  assert.equal(del1.friendshipBefore, 0);
+  assert.equal(del1.friendshipAfter, 1);
+  assert.equal(del1.reputationGained, 1);
+  state = del1.nextState;
+  assert.equal(state.coins, coinsBefore + soraMatch.payoutCoins);
+  assert.equal(state.reputation, repBefore + 1);
+  assert.equal(state.regularsState.sora.friendship, 1);
+  assert.equal(state.regularsState.sora.giftedToday, true);
+  assert.equal(state.backpackSlots[blendIdx]?.qty, 1);
+
+  // Second delivery to Sora on the same day is blocked cleanly
+  const delRepeat = deliverCoffeeToRegularState(state, 'sora', blendIdx);
+  assert.equal(delRepeat.ok, false);
+
+  // Advancing day resets giftedToday while preserving Friendship hearts
+  const nextMorning = advanceDayState(state, () => 0.3).nextState;
+  assert.equal(nextMorning.regularsState.sora.friendship, 1);
+  assert.equal(nextMorning.regularsState.sora.giftedToday, false);
+});
+
+test('Phase 7A: Guardrail #3 day-end location reset, global farm crop growth in town, village landmark dispatch, and v4 save round-trip', () => {
+  // 1. Prepare a watered starter crop on Hillside Farm at (14, 8)
+  const cleanFarmTiles = createInitialTiles(HILLSIDE_FARM_MAP).map((row) =>
+    row.map((tile) => ({
+      ...tile,
+      soil: 'none' as 'none' | 'dry' | 'wet',
+      cropStage: null as 0 | 1 | 2 | 3 | null,
+      growthDays: 0,
+    }))
+  );
+  cleanFarmTiles[8][14] = {
+    ...cleanFarmTiles[8][14],
+    soil: 'wet',
+    cropStage: 0,
+    varietal: 'arabica',
+    growthDays: 1,
+  };
+  let state = makeState({ tiles: cleanFarmTiles });
+
+  // Farm signpost now gives directions to walk east without opening remote CityModal
+  const farmSign = executeEquippedSlotAt(state, landmarks.signpostTile.tx, landmarks.signpostTile.ty);
+  assert.equal(farmSign.kind, 'prop_info');
+  assert.equal(farmSign.openCityModal, undefined);
+  assert.ok(farmSign.floatingText?.includes('Highland Village'));
+
+  // 2. Travel to Highland Village (`highland_town`)
+  state = setActiveMapState(state, 'highland_town');
+  assert.equal(state.activeMapId, 'highland_town');
+  assert.equal(state.tiles.length, HIGHLAND_TOWN_MAP.rows);
+  assert.equal(state.tiles[0].length, HIGHLAND_TOWN_MAP.cols);
+
+  // Test Highland Village exterior landmark interactions
+  const marketBuilding = HIGHLAND_TOWN_MAP.buildings.find((b) => b.prop === 'market_stall')!;
+  const supplyBuilding = HIGHLAND_TOWN_MAP.buildings.find((b) => b.prop === 'farm_supply_stall')!;
+  const bakeryBuilding = HIGHLAND_TOWN_MAP.buildings.find((b) => b.prop === 'bakery')!;
+  const firstMailbox = HIGHLAND_TOWN_MAP.mailboxes![0];
+
+  const marketHit = executeEquippedSlotAt(
+    state,
+    marketBuilding.footprint[0].tx,
+    marketBuilding.footprint[0].ty
+  );
+  assert.equal(marketHit.openMarketModal, true);
+
+  const supplyHit = executeEquippedSlotAt(
+    state,
+    supplyBuilding.footprint[0].tx,
+    supplyBuilding.footprint[0].ty
+  );
+  assert.equal(supplyHit.openSupplyModal, true);
+
+  const bakeryHit = executeEquippedSlotAt(
+    state,
+    bakeryBuilding.footprint[0].tx,
+    bakeryBuilding.footprint[0].ty
+  );
+  assert.equal(bakeryHit.openDialogueRegularId, 'maren');
+
+  const mailboxHit = executeEquippedSlotAt(state, firstMailbox.tx, firstMailbox.ty);
+  assert.equal(mailboxHit.openDialogueRegularId, firstMailbox.regularId);
+  assert.equal(mailboxHit.openDialogueSource, 'mailbox');
+
+  // 3. Serialize & parse v4 save while standing in Highland Village with Regular progress & blend/process metadata
+  const slotsWithMeta = state.backpackSlots.map((s) => (s ? { ...s } : null));
+  slotsWithMeta[7] = {
+    itemId: 'house_blend',
+    qty: 2,
+    quality: 'specialty',
+    blendId: 'highland_house',
+    processMethod: 'natural',
+  };
+  const townStateForSave = syncSimulationDomains({
+    ...state,
+    backpackSlots: slotsWithMeta,
+    regularsState: {
+      ...state.regularsState,
+      maren: { friendship: 3, giftedToday: true },
+    },
+  });
+  const savedV4 = serializeFarmSave(townStateForSave, {
+    mode: 'manual',
+    soundVolume: 0.7,
+    muted: false,
+  });
+  assert.equal(savedV4.schemaVersion, 4);
+  assert.equal(savedV4.activeMapId, 'highland_town');
+  assert.equal(savedV4.regularsState.maren.friendship, 3);
+  assert.equal(savedV4.regularsState.maren.giftedToday, true);
+
+  const reloaded = parseFarmSave(JSON.stringify(savedV4));
+  assert.ok(reloaded, 'v4 multi-location save must parse cleanly');
+  assert.equal(reloaded.sim.activeMapId, 'highland_town');
+  assert.equal(reloaded.sim.regularsState?.maren.friendship, 3);
+  assert.equal(reloaded.sim.regularsState?.maren.giftedToday, true);
+  assert.equal(reloaded.sim.backpackSlots?.[7]?.blendId, 'highland_house');
+  assert.equal(reloaded.sim.backpackSlots?.[7]?.processMethod, 'natural');
+
+  // 4. Guardrail #3: Day rollover / pass-out while in Highland Village resets activeMapId to Hillside Farm AND grows farm crops globally!
+  const morningAfter = advanceDayState(townStateForSave, () => 0.2);
+  assert.equal(morningAfter.grownCount, 1, 'farm crop must grow even when day rolls over in town');
+  assert.equal(morningAfter.nextState.activeMapId, 'hillside_farm');
+  assert.equal(morningAfter.nextState.tiles.length, HILLSIDE_FARM_MAP.rows);
+  assert.equal(morningAfter.nextState.tiles[8][14].cropStage, 1);
+  assert.equal(morningAfter.nextState.regularsState.maren.giftedToday, false);
+  assert.equal(morningAfter.nextState.regularsState.maren.friendship, 3);
+
+  // 5. Phase 7A scale budget & catalog verification
+  assert.doesNotThrow(() => assertScaleBudgetValid(ASSET_SCALE_SPECS));
+  assert.ok(ASSET_SCALE_SPECS.village_regular);
+  assert.ok(ASSET_SCALE_SPECS.market_stall);
+  assert.ok(ASSET_SCALE_SPECS.bakery);
+  assert.ok(ASSET_SCALE_SPECS.cottage_sage);
+  assert.ok(ASSET_SCALE_SPECS.cottage_ochre);
+  for (const id of REGULAR_IDS) {
+    assert.ok(getAssetCatalogEntry(`regular_${id}`), `missing catalog entry for regular_${id}`);
+  }
+});
+
+test('Phase 7.5: quantizeTime and SteppedClock dual-rate stepped vs smooth timing', () => {
+  assert.equal(quantizeTime(-1, STEPPED_FPS.char, 'stepped'), 0);
+  assert.equal(quantizeTime(Number.NaN, STEPPED_FPS.char, 'stepped'), 0);
+  assert.equal(quantizeTime(0.05, 12, 'stepped'), 0);
+  assert.equal(quantizeTime(1 / 12 + 0.01, 12, 'stepped'), 1 / 12);
+  assert.equal(quantizeTime(0.1234, 12, 'smooth'), 0.1234);
+  assert.equal(quantizeTime(0.1234, 0, 'stepped'), 0.1234);
+
+  const clock = new SteppedClock('stepped');
+  clock.reset();
+  assert.equal(clock.fastTicked, true);
+  assert.equal(clock.charTicked, true);
+  assert.equal(clock.envTicked, true);
+  assert.equal(clock.waterTicked, true);
+
+  // Small 16ms step keeps all 15/12/8/6 FPS channels on frame 0 (no new tick edges)
+  clock.advance(0.016);
+  assert.equal(clock.fastFrame, 0);
+  assert.equal(clock.charFrame, 0);
+  assert.equal(clock.envFrame, 0);
+  assert.equal(clock.waterFrame, 0);
+  assert.equal(clock.fastTicked, false);
+  assert.equal(clock.charTicked, false);
+  assert.equal(clock.envTicked, false);
+  assert.equal(clock.waterTicked, false);
+
+  // Crossing 1/15s (0.0667s) triggers only fastTicked
+  clock.advance(0.055); // total = 0.071s
+  assert.equal(clock.fastFrame, 1);
+  assert.equal(clock.fastTicked, true);
+  assert.equal(clock.charTicked, false);
+  assert.equal(clock.envTicked, false);
+  assert.equal(clock.waterTicked, false);
+
+  // Crossing 1/12s (0.0833s) triggers charTicked
+  clock.advance(0.02); // total = 0.091s
+  assert.equal(clock.charFrame, 1);
+  assert.equal(clock.charTicked, true);
+  assert.equal(clock.fastTicked, false);
+  assert.equal(clock.envTicked, false);
+  assert.equal(clock.waterTicked, false);
+
+  // Crossing 1/8s (0.125s) triggers envTicked; crossing 1/6s (0.1667s) triggers waterTicked
+  clock.advance(0.04); // total = 0.131s
+  assert.equal(clock.envFrame, 1);
+  assert.equal(clock.envTicked, true);
+  assert.equal(clock.waterTicked, false);
+
+  clock.advance(0.04); // total = 0.171s
+  assert.equal(clock.waterFrame, 1);
+  assert.equal(clock.waterTicked, true);
+
+  // quantizePhase snaps to discrete cycle steps in stepped mode and passes through in smooth mode
+  const snapped = clock.quantizePhase(0.2, 8);
+  assert.equal(snapped, 0);
+  const nextSnap = clock.quantizePhase((Math.PI * 2) / 8 + 0.05, 8);
+  assert.ok(Math.abs(nextSnap - (Math.PI * 2) / 8) < 1e-6);
+
+  // Switching to smooth mode exposes continuous elapsed time and ticks every frame
+  clock.setMode('smooth');
+  assert.equal(clock.fastStep, clock.elapsed);
+  assert.equal(clock.charStep, clock.elapsed);
+  assert.equal(clock.envStep, clock.elapsed);
+  assert.equal(clock.waterStep, clock.elapsed);
+  assert.equal(clock.quantizePhase(0.37, 8), 0.37);
+  clock.advance(0.01);
+  assert.equal(clock.fastTicked, true);
+  assert.equal(clock.charTicked, true);
+  assert.equal(clock.envTicked, true);
+  assert.equal(clock.waterTicked, true);
+});
+
+test('Phase 7.5: computeSunTintCurve covers 4 day phases and dusk glow ramp', () => {
+  const morning = computeSunTintCurve(6 * 60); // 06:00
+  assert.ok(morning.morningCoolAlpha > 0.08, '06:00 must carry cool morning wash');
+  assert.equal(morning.dayWarmAlpha, 0);
+  assert.equal(morning.goldenAlpha, 0);
+  assert.equal(morning.twilightAlpha, 0);
+  assert.equal(morning.duskGlowFactor, 0);
+
+  const midday = computeSunTintCurve(12 * 60); // 12:00
+  assert.equal(midday.morningCoolAlpha, 0);
+  assert.ok(midday.dayWarmAlpha > 0.03, '12:00 must carry gentle warm daylight wash');
+  assert.equal(midday.goldenAlpha, 0);
+  assert.equal(midday.twilightAlpha, 0);
+  assert.equal(midday.duskGlowFactor, 0);
+
+  const golden = computeSunTintCurve(17 * 60 + 15); // 17:15
+  assert.ok(golden.goldenAlpha > 0.14, '17:15 should peak golden hour tint');
+  assert.equal(golden.duskGlowFactor, 0);
+
+  const duskStart = computeSunTintCurve(17 * 60 + 30); // 17:30
+  assert.equal(duskStart.duskGlowFactor, 0);
+
+  const duskMid = computeSunTintCurve(18 * 60); // 18:00
+  assert.ok(duskMid.duskGlowFactor > 0 && duskMid.duskGlowFactor < 1);
+
+  const twilight = computeSunTintCurve(21 * 60); // 21:00
+  assert.equal(twilight.twilightAlpha, 0.34);
+  assert.equal(twilight.duskGlowFactor, 1);
+
+  // Reusing out buffer returns the same object reference (zero per-frame allocs)
+  const reuse = {
+    morningCoolAlpha: 0,
+    dayWarmAlpha: 0,
+    goldenAlpha: 0,
+    twilightAlpha: 0,
+    duskGlowFactor: 0,
+  };
+  const ret = computeSunTintCurve(12 * 60, reuse);
+  assert.equal(ret, reuse);
+});
+
+test('Phase 7.5: computeStreamAttenuation monotonically decays with quadratic roll-off', () => {
+  assert.equal(computeStreamAttenuation(0), 1);
+  assert.equal(computeStreamAttenuation(12), 0);
+  assert.equal(computeStreamAttenuation(18), 0);
+  assert.equal(computeStreamAttenuation(-2), 0);
+  assert.equal(computeStreamAttenuation(Number.NaN), 0);
+
+  const near = computeStreamAttenuation(3);
+  const mid = computeStreamAttenuation(6);
+  const far = computeStreamAttenuation(9);
+  assert.ok(near > mid && mid > far && far > 0);
+  assert.ok(Math.abs(mid - 0.25) < 1e-9, 'half distance must attenuate to 0.25 under quadratic falloff');
+});
+
+test('Phase 7.5: classifyFootstepSurface maps farm and village ground materials accurately', () => {
+  const farmTiles = buildTilesFromWorldMap(HILLSIDE_FARM_MAP);
+  // Grass meadow (avoid path/water/initial plots)
+  assert.equal(classifyFootstepSurface(16, 12, farmTiles, HILLSIDE_FARM_MAP), 'grass');
+  // Dirt footpath (north terrace walkway y=3, x=10)
+  assert.equal(classifyFootstepSurface(10, 3, farmTiles, HILLSIDE_FARM_MAP), 'dirt');
+  // Tilled soil overrides grass to dirt
+  farmTiles[12][16] = { ...farmTiles[12][16], soil: 'dry' };
+  assert.equal(classifyFootstepSurface(16, 12, farmTiles, HILLSIDE_FARM_MAP), 'dirt');
+  // Timber footbridge over stream (bridgeRow=9, col=1)
+  assert.equal(classifyFootstepSurface(1, 9, farmTiles, HILLSIDE_FARM_MAP), 'wood');
+  // Placed stone path overrides grass/dirt to cobble
+  const stonePaths = [
+    { id: 'sp_1', kind: 'stone_path' as const, tx: 16, ty: 12, width: 1 as const, height: 1 as const },
+  ];
+  assert.equal(
+    classifyFootstepSurface(16, 12, farmTiles, HILLSIDE_FARM_MAP, stonePaths),
+    'cobble'
+  );
+
+  const townTiles = buildTilesFromWorldMap(HIGHLAND_TOWN_MAP);
+  // Market Square cobblestone plaza (cols 14..32, rows 10..24)
+  assert.equal(classifyFootstepSurface(22, 16, townTiles, HIGHLAND_TOWN_MAP), 'cobble');
+  // Southeast Highland Overlook timber deck (cols 34..42, rows 28..32)
+  assert.equal(classifyFootstepSurface(38, 30, townTiles, HIGHLAND_TOWN_MAP), 'wood');
+  // SW village stream bridge (bridgeRow=26, col=6)
+  assert.equal(classifyFootstepSurface(6, 26, townTiles, HIGHLAND_TOWN_MAP), 'wood');
+  // West Trailhead dirt road (cols 0..13, rows 17..19)
+  assert.equal(classifyFootstepSurface(4, 18, townTiles, HIGHLAND_TOWN_MAP), 'dirt');
+  // Open meadow grass
+  assert.equal(classifyFootstepSurface(2, 2, townTiles, HIGHLAND_TOWN_MAP), 'grass');
+});
+
 

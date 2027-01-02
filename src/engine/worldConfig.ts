@@ -97,7 +97,29 @@ export type UpgradeKey = keyof typeof UPGRADE_COSTS;
 export type RoastProfile = 'light' | 'medium' | 'dark';
 export type RoastQuality = 'standard' | 'specialty';
 export type VarietalId = 'arabica' | 'bourbon' | 'geisha';
+export type ProcessingMethod = 'natural' | 'washed' | 'honey';
 export type WeatherType = 'sunny' | 'misty' | 'rainy';
+
+export type WorldMapId = 'hillside_farm' | 'highland_town';
+export type RegularId = 'maren' | 'rowan' | 'sora' | 'gideon' | 'tamsin';
+
+export interface RegularProgressState {
+  friendship: number;
+  giftedToday: boolean;
+}
+
+export const REGULAR_MAX_FRIENDSHIP = 5;
+export const REGULAR_BASE_DELIVERY_COINS = 42;
+export const REGULAR_FAVORITE_BONUS = 1.45;
+export const REGULAR_PROCESS_BONUS = 1.2;
+export const REGULAR_SPECIALTY_BONUS = 1.35;
+export const REGULAR_DELIVERY_REPUTATION = 1;
+
+export function formatProcessingMethod(method: ProcessingMethod): string {
+  if (method === 'natural') return 'Natural';
+  if (method === 'washed') return 'Washed';
+  return 'Honey';
+}
 
 export interface VarietalSpec {
   id: VarietalId;
@@ -392,6 +414,8 @@ export type TerrainType =
   | 'meadow'
   | 'terrace_grass'
   | 'path'
+  | 'cobble_plaza'
+  | 'overlook_deck'
   | 'water'
   | 'waterfall'
   | 'bridge'
@@ -412,6 +436,21 @@ export type PropType =
   | 'drying_rack'
   | 'fence_v'
   | 'signpost'
+  | 'village_signpost'
+  | 'market_stall'
+  | 'farm_supply_stall'
+  | 'reserved_lot'
+  | 'bakery'
+  | 'bakery_window'
+  | 'supply_shop'
+  | 'cottage_sage'
+  | 'cottage_ochre'
+  | 'mailbox'
+  | 'bench'
+  | 'lamp_post'
+  | 'fountain'
+  | 'planter'
+  | 'spyglass'
   | 'pine_tree'
   | 'canopy_tree'
   | 'bush';

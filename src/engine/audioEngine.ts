@@ -24,11 +24,37 @@ export class AudioEngine {
   private muted = false;
   private rainActive = false;
   private unlockBound = false;
+  private visibilityBound = false;
+  private suspendedByVisibility = false;
   private lastStepAt = 0;
+  private unlockCallbacks: Array<(ctx: AudioContext, master: GainNode) => void> = [];
 
   constructor() {
     this.bindGestureUnlock();
+    this.bindVisibilityHygiene();
   }
+
+  /** Guardrail #1: Suspend shared AudioContext whenever page/tab/WebView is hidden. */
+  private bindVisibilityHygiene(): void {
+    if (this.visibilityBound || typeof document === 'undefined') return;
+    this.visibilityBound = true;
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
+  }
+
+  private handleVisibilityChange = (): void => {
+    if (!this.ctx) return;
+    if (document.hidden) {
+      if (this.ctx.state === 'running') {
+        this.suspendedByVisibility = true;
+        this.ctx.suspend().catch(() => {});
+      }
+    } else if (this.suspendedByVisibility) {
+      this.suspendedByVisibility = false;
+      if (this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+    }
+  };
 
   private bindGestureUnlock(): void {
     if (this.unlockBound || typeof window === 'undefined') return;
@@ -44,13 +70,56 @@ export class AudioEngine {
     window.addEventListener('keydown', onGesture, { passive: true });
   }
 
+  public onUnlock(cb: (ctx: AudioContext, master: GainNode) => void): () => void {
+    this.unlockCallbacks.push(cb);
+    if (this.ctx && this.masterGain) {
+      cb(this.ctx, this.masterGain);
+    }
+    return () => {
+      const idx = this.unlockCallbacks.indexOf(cb);
+      if (idx >= 0) this.unlockCallbacks.splice(idx, 1);
+    };
+  }
+
+  public getSharedContext(): AudioContext | null {
+    return this.ctx;
+  }
+
+  public getMasterGain(): GainNode | null {
+    return this.masterGain;
+  }
+
+  public getSharedPinkNoiseBuffer(ctx: AudioContext): AudioBuffer {
+    return this.getPinkNoiseBuffer(ctx);
+  }
+
+  public getSharedWhiteNoiseBuffer(ctx: AudioContext): AudioBuffer {
+    return this.getWhiteNoiseBuffer(ctx);
+  }
+
+  public isAudioActive(): boolean {
+    return Boolean(
+      this.ctx &&
+        this.masterGain &&
+        !this.muted &&
+        this.volume > 0.001 &&
+        (typeof document === 'undefined' || !document.hidden)
+    );
+  }
+
   public unlock(): void {
+    if (typeof document !== 'undefined' && document.hidden) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
     if (ctx.state === 'suspended') {
       ctx.resume().catch(() => {
         // Ignore autoplay rejections until next user gesture
       });
+    }
+    if (this.masterGain) {
+      for (let i = 0; i < this.unlockCallbacks.length; i++) {
+        this.unlockCallbacks[i](ctx, this.masterGain);
+      }
     }
     if (this.rainActive) {
       this.syncRainGain();
@@ -414,6 +483,10 @@ export class AudioEngine {
   }
 
   public dispose(): void {
+    if (typeof document !== 'undefined' && this.visibilityBound) {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+      this.visibilityBound = false;
+    }
     if (this.rainSource) {
       try {
         this.rainSource.stop();

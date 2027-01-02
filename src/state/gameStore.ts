@@ -19,9 +19,12 @@ import {
   ACTIVE_MAP,
   TileFlags,
   getMapLandmarks,
-  getTileFlags,
 } from '../data/maps/hillsideFarm';
+import { getWorldMap, getWorldTileFlags } from '../data/maps/mapRegistry';
+import { REGULARS_CATALOG, createInitialRegularsState } from '../data/regulars';
 import { audioEngine } from '../engine/audioEngine';
+import { AnimationTimingMode } from '../engine/steppedClock';
+import { CharacterAppearance } from '../data/characterAppearance';
 import {
   ActionFeedbackKind,
   FacingDir,
@@ -34,9 +37,12 @@ import {
   buyUpgradeState,
   collectDryingRackState,
   completeRoastState,
+  craftHouseBlendState,
   craftRecipeState,
+  createDefaultLocations,
   createInitialBackpackSlots,
   cycleHotbarRowState,
+  deliverCoffeeToRegularState,
   executeEquippedSlotAt,
   findNextSeedSlotIndex,
   fulfillOrderState,
@@ -45,7 +51,10 @@ import {
   loadDryingRackState,
   placeObjectAtState,
   rakeDryingRackState,
+  setActiveMapState,
   syncDerivedInventory,
+  syncSimulationDomains,
+  updateCharacterAppearanceState,
 } from '../engine/simulation';
 import {
   BACKPACK_BASE_CAPACITY,
@@ -59,6 +68,7 @@ import {
   MAX_WATER,
   MAX_ZOOM,
   MIN_ZOOM,
+  RegularId,
   RoastProfile,
   RoastQuality,
   SEED_PACK_COST,
@@ -72,6 +82,7 @@ import {
   VARIETAL_CONFIG,
   VarietalId,
   WeatherType,
+  WorldMapId,
   createEmptyDryingRack,
   createInitialTiles,
   formatSeasonName,
@@ -168,8 +179,13 @@ function createFreshSimState(): SimulationState {
     STARTING_BOURBON_SEEDS
   );
 
-  return {
-    mapId: ACTIVE_MAP.id,
+  const locations = createDefaultLocations(tiles, []);
+
+  return syncSimulationDomains({
+    mapId: 'hillside_farm',
+    activeMapId: 'hillside_farm',
+    locations,
+    regularsState: createInitialRegularsState(),
     day: 1,
     season: initialSeason,
     seasonDay: 1,
@@ -197,7 +213,7 @@ function createFreshSimState(): SimulationState {
     caffeinatedMinutesRemaining: 0,
     orders: generateDailyOrders(1, 0),
     tiles,
-  };
+  });
 }
 
 function getInitialPhase(): GamePhase {
@@ -210,11 +226,26 @@ function getInitialPhase(): GamePhase {
   return 'title';
 }
 
+export type DialogueSource = 'npc' | 'mailbox' | 'window';
+
+export interface WarpSpawnDirective {
+  mapId: WorldMapId;
+  tx: number;
+  ty: number;
+  seq: number;
+}
+
 export interface GameStore extends SimulationState {
   gamePhase: GamePhase;
+  hasSavedGame: boolean;
   sleepModalOpen: boolean;
   roasterModalOpen: boolean;
   cityModalOpen: boolean;
+  marketModalOpen: boolean;
+  supplyModalOpen: boolean;
+  activeDialogueRegularId: RegularId | null;
+  activeDialogueSource: DialogueSource;
+  warpSpawnDirective: WarpSpawnDirective | null;
   backpackModalOpen: boolean;
   backpackTab: BackpackTab;
   activeChestId: string | null;
@@ -222,6 +253,8 @@ export interface GameStore extends SimulationState {
   placementItemId: ItemId | null;
   muted: boolean;
   soundVolume: number;
+  animationTimingMode: AnimationTimingMode;
+  roastCompletedSeq: number;
   zoom: number;
   lastActionEvent: ActionEvent | null;
   toastMessage: string | null;
@@ -243,12 +276,21 @@ export interface GameStore extends SimulationState {
 
   // Crafting & Placeables
   craftRecipe: (recipeId: 'storage_chest' | 'extra_drying_rack' | 'stone_path') => boolean;
+  craftHouseBlend: () => boolean;
   enterPlacementMode: (itemId: ItemId) => boolean;
   cancelPlacementMode: () => void;
   placeSelectedObjectAt: (
     tx: number,
     ty: number,
     playerTile?: { tx: number; ty: number }
+  ) => boolean;
+
+  // Multi-Location Warps & Village Regulars
+  warpToMap: (targetMap: WorldMapId, targetTx: number, targetTy: number) => void;
+  deliverCoffeeToRegular: (
+    regularId: RegularId,
+    slotIdx: number,
+    worldTile?: { tx: number; ty: number }
   ) => boolean;
 
   // Storage Chest Transfer
@@ -286,19 +328,25 @@ export interface GameStore extends SimulationState {
   fulfillOrder: (orderId: string, options?: VarietalId | FulfillOrderOptions) => boolean;
   buySeeds: (qty?: number, cost?: number, varietal?: VarietalId) => boolean;
   buyUpgrade: (key: UpgradeKey) => boolean;
+  setCharacterAppearance: (patch: Partial<CharacterAppearance>) => void;
 
   // Modals, Audio, Persistence & Clock
   setSleepModalOpen: (open: boolean) => void;
   setRoasterModalOpen: (open: boolean) => void;
   setCityModalOpen: (open: boolean) => void;
+  setMarketModalOpen: (open: boolean) => void;
+  setSupplyModalOpen: (open: boolean) => void;
+  setActiveDialogueRegularId: (id: RegularId | null, source?: DialogueSource) => void;
   setBackpackModalOpen: (open: boolean, tab?: BackpackTab) => void;
   setBackpackTab: (tab: BackpackTab) => void;
   getTileFlagsAt: (tx: number, ty: number) => TileFlags;
   setGamePhase: (phase: GamePhase) => void;
+  continueGame: () => void;
   setZoom: (zoom: number) => void;
   adjustZoom: (delta: number) => void;
   toggleMute: () => void;
   setSoundVolume: (vol: number) => void;
+  setAnimationTimingMode: (mode: AnimationTimingMode) => void;
   advanceClockMinutes: (minutes: number) => void;
   saveGameNow: (mode?: 'auto' | 'manual') => void;
   clearToast: () => void;
@@ -307,8 +355,11 @@ export interface GameStore extends SimulationState {
 }
 
 function extractSim(s: GameStore): SimulationState {
-  return {
-    mapId: s.mapId,
+  return syncSimulationDomains({
+    mapId: s.activeMapId,
+    activeMapId: s.activeMapId,
+    locations: s.locations,
+    regularsState: s.regularsState,
     day: s.day,
     season: s.season,
     seasonDay: s.seasonDay,
@@ -336,7 +387,8 @@ function extractSim(s: GameStore): SimulationState {
     caffeinatedMinutesRemaining: s.caffeinatedMinutesRemaining,
     orders: s.orders,
     tiles: s.tiles,
-  };
+    characters: s.characters,
+  });
 }
 
 function resolvePlacementForEquipped(sim: SimulationState): ItemId | null {
@@ -373,12 +425,34 @@ const loadedBundle = loadFarmFromStorage({
   timeMinutes: getQueryTimeOverride(),
   season: getQuerySeasonOverride(),
 });
-const initialSim: SimulationState = {
+const initialSim: SimulationState = syncSimulationDomains({
   ...createFreshSimState(),
   ...(loadedBundle?.sim ?? {}),
-};
+});
+const ANIMATION_TIMING_STORAGE_KEY = 'hearth_roast_anim_timing_v1';
+
+function loadAnimationTimingMode(): AnimationTimingMode {
+  if (typeof window === 'undefined') return 'stepped';
+  try {
+    const raw = window.localStorage.getItem(ANIMATION_TIMING_STORAGE_KEY);
+    return raw === 'smooth' ? 'smooth' : 'stepped';
+  } catch {
+    return 'stepped';
+  }
+}
+
+function persistAnimationTimingMode(mode: AnimationTimingMode): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(ANIMATION_TIMING_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage quota or private-mode write errors
+  }
+}
+
 const initialVolume = loadedBundle?.soundVolume ?? 0.75;
 const initialMuted = loadedBundle?.muted ?? false;
+const initialAnimationTimingMode: AnimationTimingMode = loadAnimationTimingMode();
 audioEngine.setVolume(initialVolume);
 audioEngine.setMuted(initialMuted);
 
@@ -395,9 +469,15 @@ export const useGameStore = create<GameStore>((set, get) => {
   return {
     ...initialSim,
     gamePhase: getInitialPhase(),
+    hasSavedGame: loadedBundle !== null,
     sleepModalOpen: false,
     roasterModalOpen: false,
     cityModalOpen: false,
+    marketModalOpen: false,
+    supplyModalOpen: false,
+    activeDialogueRegularId: null,
+    activeDialogueSource: 'npc',
+    warpSpawnDirective: null,
     backpackModalOpen: false,
     backpackTab: 'backpack',
     activeChestId: null,
@@ -405,6 +485,8 @@ export const useGameStore = create<GameStore>((set, get) => {
     placementItemId: null,
     muted: initialMuted,
     soundVolume: initialVolume,
+    animationTimingMode: initialAnimationTimingMode,
+    roastCompletedSeq: 0,
     zoom: DEFAULT_ZOOM,
     lastActionEvent: null,
     toastMessage: null,
@@ -415,15 +497,14 @@ export const useGameStore = create<GameStore>((set, get) => {
       const s = get();
       const res = addItemToSlots(s.backpackSlots, itemId, qty, meta);
       if (res.added <= 0) return false;
-      const nextSim: SimulationState = {
+      const nextSim = syncSimulationDomains({
         ...extractSim(s),
         backpackSlots: res.slots,
         inventory: syncDerivedInventory(res.slots, s.inventory.upgrades),
-      };
+      });
       const saveMeta = autoPersist(nextSim);
       set({
-        backpackSlots: nextSim.backpackSlots,
-        inventory: nextSim.inventory,
+        ...nextSim,
         lastSavedMeta: saveMeta ?? s.lastSavedMeta,
       });
       return res.overflow === 0;
@@ -433,15 +514,14 @@ export const useGameStore = create<GameStore>((set, get) => {
       const s = get();
       const res = removeItemFromSlots(s.backpackSlots, itemId, qty, metaFilter);
       if (!res.ok) return false;
-      const nextSim: SimulationState = {
+      const nextSim = syncSimulationDomains({
         ...extractSim(s),
         backpackSlots: res.slots,
         inventory: syncDerivedInventory(res.slots, s.inventory.upgrades),
-      };
+      });
       const saveMeta = autoPersist(nextSim);
       set({
-        backpackSlots: nextSim.backpackSlots,
-        inventory: nextSim.inventory,
+        ...nextSim,
         lastSavedMeta: saveMeta ?? s.lastSavedMeta,
       });
       return true;
@@ -455,17 +535,18 @@ export const useGameStore = create<GameStore>((set, get) => {
       const protectPrefix =
         s.lockHotbarOnSort && s.backpackCapacity > HOTBAR_SLOTS ? HOTBAR_SLOTS : 0;
       const sorted = sortItemSlots(s.backpackSlots, { protectedPrefixCount: protectPrefix });
-      const nextSim: SimulationState = {
+      const draftSim = syncSimulationDomains({
         ...extractSim(s),
         backpackSlots: sorted,
         inventory: syncDerivedInventory(sorted, s.inventory.upgrades),
-      };
-      nextSim.activeToolIndex = resolveLegacyToolIndex(nextSim);
+      });
+      const nextSim = syncSimulationDomains({
+        ...draftSim,
+        activeToolIndex: resolveLegacyToolIndex(draftSim),
+      });
       autoPersist(nextSim);
       set({
-        backpackSlots: sorted,
-        inventory: nextSim.inventory,
-        activeToolIndex: nextSim.activeToolIndex,
+        ...nextSim,
         placementItemId: resolvePlacementForEquipped(nextSim),
       });
     },
@@ -473,29 +554,29 @@ export const useGameStore = create<GameStore>((set, get) => {
     toggleLockHotbarOnSort: () => {
       const s = get();
       const nextLock = !s.lockHotbarOnSort;
-      const nextSim: SimulationState = { ...extractSim(s), lockHotbarOnSort: nextLock };
+      const nextSim = syncSimulationDomains({ ...extractSim(s), lockHotbarOnSort: nextLock });
       autoPersist(nextSim);
-      set({ lockHotbarOnSort: nextLock });
+      set({ ...nextSim });
     },
 
     swapBackpackSlots: (fromIdx: number, toIdx: number) => {
       const s = get();
       const nextSlots = swapOrMergeSlots(s.backpackSlots, fromIdx, toIdx);
-      const nextSim: SimulationState = {
+      const draftSim = syncSimulationDomains({
         ...extractSim(s),
         backpackSlots: nextSlots,
         inventory: syncDerivedInventory(nextSlots, s.inventory.upgrades),
-      };
-      const equipped = getEquippedSlot(nextSim);
+      });
+      const equipped = getEquippedSlot(draftSim);
       const seedVar = equipped ? getVarietalForSeedItem(equipped.itemId) : null;
-      if (seedVar) nextSim.activeSeedVarietal = seedVar;
-      nextSim.activeToolIndex = resolveLegacyToolIndex(nextSim);
+      const nextSim = syncSimulationDomains({
+        ...draftSim,
+        activeSeedVarietal: seedVar ?? draftSim.activeSeedVarietal,
+        activeToolIndex: resolveLegacyToolIndex(draftSim),
+      });
       autoPersist(nextSim);
       set({
-        backpackSlots: nextSlots,
-        inventory: nextSim.inventory,
-        activeSeedVarietal: nextSim.activeSeedVarietal,
-        activeToolIndex: nextSim.activeToolIndex,
+        ...nextSim,
         placementItemId: s.backpackModalOpen ? null : resolvePlacementForEquipped(nextSim),
       });
     },
@@ -508,35 +589,33 @@ export const useGameStore = create<GameStore>((set, get) => {
         set({ toastMessage: 'Need an open slot and 2+ items to split' });
         return false;
       }
-      const nextSim: SimulationState = {
+      const nextSim = syncSimulationDomains({
         ...extractSim(s),
         backpackSlots: res.slots,
         inventory: syncDerivedInventory(res.slots, s.inventory.upgrades),
-      };
-      autoPersist(nextSim);
-      set({
-        backpackSlots: res.slots,
-        inventory: nextSim.inventory,
       });
+      autoPersist(nextSim);
+      set({ ...nextSim });
       return true;
     },
 
     selectHotbarCol: (colIndex: number) => {
       if (colIndex < 0 || colIndex >= HOTBAR_SLOTS) return;
       const s = get();
-      const nextSim: SimulationState = {
+      const draftSim = syncSimulationDomains({
         ...extractSim(s),
         activeHotbarCol: colIndex,
-      };
-      const equipped = getEquippedSlot(nextSim);
+      });
+      const equipped = getEquippedSlot(draftSim);
       const seedVar = equipped ? getVarietalForSeedItem(equipped.itemId) : null;
-      if (seedVar) nextSim.activeSeedVarietal = seedVar;
-      nextSim.activeToolIndex = resolveLegacyToolIndex(nextSim);
+      const nextSim = syncSimulationDomains({
+        ...draftSim,
+        activeSeedVarietal: seedVar ?? draftSim.activeSeedVarietal,
+        activeToolIndex: resolveLegacyToolIndex(draftSim),
+      });
       const nextPlacement = resolvePlacementForEquipped(nextSim);
       set({
-        activeHotbarCol: colIndex,
-        activeSeedVarietal: nextSim.activeSeedVarietal,
-        activeToolIndex: nextSim.activeToolIndex,
+        ...nextSim,
         placementItemId: nextPlacement,
       });
       autoPersist(nextSim);
@@ -557,14 +636,15 @@ export const useGameStore = create<GameStore>((set, get) => {
       }
       const res = cycleHotbarRowState(extractSim(s), delta);
       if (!res.changed) return;
-      res.nextState.activeToolIndex = resolveLegacyToolIndex(res.nextState);
-      const nextPlacement = resolvePlacementForEquipped(res.nextState);
+      const nextSim = syncSimulationDomains({
+        ...res.nextState,
+        activeToolIndex: resolveLegacyToolIndex(res.nextState),
+      });
+      const nextPlacement = resolvePlacementForEquipped(nextSim);
       audioEngine.playStep();
-      autoPersist(res.nextState);
+      autoPersist(nextSim);
       set({
-        activeHotbarRow: res.nextState.activeHotbarRow,
-        activeSeedVarietal: res.nextState.activeSeedVarietal,
-        activeToolIndex: res.nextState.activeToolIndex,
+        ...nextSim,
         placementItemId: nextPlacement,
       });
     },
@@ -574,21 +654,22 @@ export const useGameStore = create<GameStore>((set, get) => {
       const rowCount = getHotbarRowCount(s.backpackCapacity);
       const clamped = Math.max(0, Math.min(rowCount - 1, Math.floor(rowIndex)));
       if (clamped === s.activeHotbarRow) return;
-      const nextSim: SimulationState = {
+      const draftSim = syncSimulationDomains({
         ...extractSim(s),
         activeHotbarRow: clamped,
-      };
-      const equipped = getEquippedSlot(nextSim);
+      });
+      const equipped = getEquippedSlot(draftSim);
       const seedVar = equipped ? getVarietalForSeedItem(equipped.itemId) : null;
-      if (seedVar) nextSim.activeSeedVarietal = seedVar;
-      nextSim.activeToolIndex = resolveLegacyToolIndex(nextSim);
+      const nextSim = syncSimulationDomains({
+        ...draftSim,
+        activeSeedVarietal: seedVar ?? draftSim.activeSeedVarietal,
+        activeToolIndex: resolveLegacyToolIndex(draftSim),
+      });
       const nextPlacement = resolvePlacementForEquipped(nextSim);
       audioEngine.playStep();
       autoPersist(nextSim);
       set({
-        activeHotbarRow: clamped,
-        activeSeedVarietal: nextSim.activeSeedVarietal,
-        activeToolIndex: nextSim.activeToolIndex,
+        ...nextSim,
         placementItemId: nextPlacement,
       });
     },
@@ -613,8 +694,105 @@ export const useGameStore = create<GameStore>((set, get) => {
       return true;
     },
 
+    craftHouseBlend: () => {
+      const s = get();
+      const res = craftHouseBlendState(extractSim(s));
+      if (!res.ok) {
+        audioEngine.playError();
+        set({ toastMessage: res.reason ?? 'Need 2 kg Roasted Coffee to blend' });
+        return false;
+      }
+      if (res.isSpecialty) {
+        audioEngine.playSpecialtyChime();
+      } else {
+        audioEngine.playCraft();
+      }
+      const meta = autoPersist(res.nextState);
+      set({
+        ...res.nextState,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+        toastMessage: res.isSpecialty
+          ? 'Crafted ★ Specialty Highland House Blend (2 kg)!'
+          : 'Crafted Highland House Blend (2 kg)!',
+      });
+      return true;
+    },
+
+    warpToMap: (targetMap: WorldMapId, targetTx: number, targetTy: number) => {
+      const s = get();
+      const nextSim = setActiveMapState(extractSim(s), targetMap);
+      const meta = autoPersist(nextSim);
+      const mapName = getWorldMap(targetMap).name;
+      set({
+        ...nextSim,
+        placementItemId: null,
+        sleepModalOpen: false,
+        roasterModalOpen: false,
+        cityModalOpen: false,
+        marketModalOpen: false,
+        supplyModalOpen: false,
+        activeDialogueRegularId: null,
+        activeChestId: null,
+        activeDryingRackId: null,
+        backpackModalOpen: false,
+        warpSpawnDirective: {
+          mapId: targetMap,
+          tx: targetTx,
+          ty: targetTy,
+          seq: actionSeq++,
+        },
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+        toastMessage: `Arrived at ${mapName}`,
+      });
+    },
+
+    deliverCoffeeToRegular: (
+      regularId: RegularId,
+      slotIdx: number,
+      worldTile?: { tx: number; ty: number }
+    ) => {
+      const s = get();
+      const res = deliverCoffeeToRegularState(extractSim(s), regularId, slotIdx);
+      if (!res.ok) {
+        audioEngine.playError();
+        if (res.reason) set({ toastMessage: res.reason });
+        return false;
+      }
+      const def = REGULARS_CATALOG[regularId];
+      const isFav = Boolean(res.match?.isFavorite);
+      if (isFav || res.match?.isSpecialty) {
+        audioEngine.playSpecialtyChime();
+      } else {
+        audioEngine.playCoinChime();
+      }
+      const meta = autoPersist(res.nextState);
+      const tx = worldTile?.tx ?? def.morningStop.tx;
+      const ty = worldTile?.ty ?? def.morningStop.ty;
+      const heartGain = res.friendshipAfter > res.friendshipBefore ? ' · ♥ +1' : '';
+      const favPrefix = isFav ? '★ Favorite! ' : '';
+      set({
+        ...res.nextState,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+        toastMessage: `${favPrefix}Delivered to ${def.name}! +${res.coinsEarned}c${heartGain} · +${res.reputationGained} Rep`,
+        lastActionEvent: {
+          id: actionSeq++,
+          kind: 'regular_delivery',
+          tx,
+          ty,
+          floatingText: `+${res.coinsEarned}c${heartGain}`,
+          floatingTone: isFav ? 'gold' : 'default',
+        },
+      });
+      return true;
+    },
+
     enterPlacementMode: (itemId: ItemId) => {
       const s = get();
+      if (s.activeMapId !== 'hillside_farm') {
+        audioEngine.playError();
+        set({ toastMessage: 'Placeable items can only be placed on Hillside Farm' });
+        return false;
+      }
       if (!isPlaceableItem(itemId)) return false;
       if (getSlotItemCount(s.backpackSlots, itemId) <= 0) return false;
       set({
@@ -625,6 +803,9 @@ export const useGameStore = create<GameStore>((set, get) => {
         sleepModalOpen: false,
         roasterModalOpen: false,
         cityModalOpen: false,
+        marketModalOpen: false,
+        supplyModalOpen: false,
+        activeDialogueRegularId: null,
       });
       return true;
     },
@@ -695,17 +876,15 @@ export const useGameStore = create<GameStore>((set, get) => {
         audioEngine.playError();
         return false;
       }
-      const nextSim: SimulationState = {
+      const nextSim = syncSimulationDomains({
         ...extractSim(s),
         backpackSlots: res.fromSlots,
         inventory: syncDerivedInventory(res.fromSlots, s.inventory.upgrades),
         chests: { ...s.chests, [chestId]: res.toSlots },
-      };
+      });
       const meta = autoPersist(nextSim);
       set({
-        backpackSlots: nextSim.backpackSlots,
-        inventory: nextSim.inventory,
-        chests: nextSim.chests,
+        ...nextSim,
         lastSavedMeta: meta ?? s.lastSavedMeta,
       });
       return true;
@@ -721,17 +900,15 @@ export const useGameStore = create<GameStore>((set, get) => {
         set({ toastMessage: 'Backpack Full!' });
         return false;
       }
-      const nextSim: SimulationState = {
+      const nextSim = syncSimulationDomains({
         ...extractSim(s),
         backpackSlots: res.toSlots,
         inventory: syncDerivedInventory(res.toSlots, s.inventory.upgrades),
         chests: { ...s.chests, [chestId]: res.fromSlots },
-      };
+      });
       const meta = autoPersist(nextSim);
       set({
-        backpackSlots: nextSim.backpackSlots,
-        inventory: nextSim.inventory,
-        chests: nextSim.chests,
+        ...nextSim,
         lastSavedMeta: meta ?? s.lastSavedMeta,
       });
       return true;
@@ -885,8 +1062,24 @@ export const useGameStore = create<GameStore>((set, get) => {
         set({ roasterModalOpen: true, lastActionEvent: event });
         return result;
       }
+      if (result.openMarketModal) {
+        set({ marketModalOpen: true, lastActionEvent: event });
+        return result;
+      }
+      if (result.openSupplyModal) {
+        set({ supplyModalOpen: true, lastActionEvent: event });
+        return result;
+      }
+      if (result.openDialogueRegularId) {
+        set({
+          activeDialogueRegularId: result.openDialogueRegularId,
+          activeDialogueSource: result.openDialogueSource ?? 'npc',
+          lastActionEvent: event,
+        });
+        return result;
+      }
       if (result.openCityModal) {
-        set({ cityModalOpen: true, lastActionEvent: event });
+        set({ marketModalOpen: true, lastActionEvent: event });
         return result;
       }
       if (result.openChestId) {
@@ -897,11 +1090,11 @@ export const useGameStore = create<GameStore>((set, get) => {
       if (result.changed) {
         const nextTime = Math.min(23 * 60 + 50, result.nextState.timeMinutes + 5);
         const nextBuff = Math.max(0, result.nextState.caffeinatedMinutesRemaining - 5);
-        const updated: SimulationState = {
+        const updated = syncSimulationDomains({
           ...result.nextState,
           timeMinutes: nextTime,
           caffeinatedMinutesRemaining: nextBuff,
-        };
+        });
         const meta = autoPersist(updated);
         set({
           ...updated,
@@ -941,9 +1134,22 @@ export const useGameStore = create<GameStore>((set, get) => {
       if (curedBeansKg > 0) parts.push(`${curedBeansKg} kg cured!`);
       else if (dryingPausedByRain) parts.push('Drying paused in rain');
 
+      const wasAwayFromFarm = s.activeMapId !== 'hillside_farm';
+
       set({
         ...nextState,
         sleepModalOpen: false,
+        marketModalOpen: false,
+        supplyModalOpen: false,
+        activeDialogueRegularId: null,
+        warpSpawnDirective: wasAwayFromFarm
+          ? {
+              mapId: 'hillside_farm',
+              tx: landmarks.cabinPorch.tx,
+              ty: landmarks.cabinPorch.ty,
+              seq: actionSeq++,
+            }
+          : s.warpSpawnDirective,
         lastSavedMeta: meta ?? s.lastSavedMeta,
         saveToastMessage: 'Farm Saved ✓',
         lastActionEvent: {
@@ -973,23 +1179,24 @@ export const useGameStore = create<GameStore>((set, get) => {
       if (idx >= 0) {
         const row = Math.floor(idx / HOTBAR_SLOTS);
         const col = idx % HOTBAR_SLOTS;
-        const nextSim: SimulationState = {
+        const nextSim = syncSimulationDomains({
           ...extractSim(s),
           activeHotbarRow: row,
           activeHotbarCol: col,
           activeSeedVarietal: varietal,
           activeToolIndex: 4,
-        };
+        });
         set({
-          activeHotbarRow: row,
-          activeHotbarCol: col,
-          activeSeedVarietal: varietal,
-          activeToolIndex: 4,
+          ...nextSim,
           placementItemId: null,
         });
         autoPersist(nextSim);
       } else {
-        set({ activeSeedVarietal: varietal });
+        const nextSim = syncSimulationDomains({
+          ...extractSim(s),
+          activeSeedVarietal: varietal,
+        });
+        set({ ...nextSim });
       }
     },
 
@@ -1005,18 +1212,15 @@ export const useGameStore = create<GameStore>((set, get) => {
       const varietal = getVarietalForSeedItem(nextSlot.itemId) ?? 'arabica';
       const row = Math.floor(nextIdx / HOTBAR_SLOTS);
       const col = nextIdx % HOTBAR_SLOTS;
-      const nextSim: SimulationState = {
+      const nextSim = syncSimulationDomains({
         ...extractSim(s),
         activeHotbarRow: row,
         activeHotbarCol: col,
         activeSeedVarietal: varietal,
         activeToolIndex: 4,
-      };
+      });
       set({
-        activeHotbarRow: row,
-        activeHotbarCol: col,
-        activeSeedVarietal: varietal,
-        activeToolIndex: 4,
+        ...nextSim,
         placementItemId: null,
       });
       autoPersist(nextSim);
@@ -1050,6 +1254,7 @@ export const useGameStore = create<GameStore>((set, get) => {
       const meta = autoPersist(nextState);
       set({
         ...nextState,
+        roastCompletedSeq: s.roastCompletedSeq + 1,
         lastSavedMeta: meta ?? s.lastSavedMeta,
         toastMessage: isSpecialty
           ? `★ Specialty! +${batchKg} kg ${varPrefix}${label} Roast (+40% Value)`
@@ -1176,9 +1381,26 @@ export const useGameStore = create<GameStore>((set, get) => {
       return true;
     },
 
+    setCharacterAppearance: (patch: Partial<CharacterAppearance>) => {
+      const s = get();
+      const nextSim = updateCharacterAppearanceState(extractSim(s), patch);
+      const meta = autoPersist(nextSim);
+      set({
+        ...nextSim,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+      });
+    },
+
     setSleepModalOpen: (open: boolean) => set({ sleepModalOpen: open }),
     setRoasterModalOpen: (open: boolean) => set({ roasterModalOpen: open }),
     setCityModalOpen: (open: boolean) => set({ cityModalOpen: open }),
+    setMarketModalOpen: (open: boolean) => set({ marketModalOpen: open }),
+    setSupplyModalOpen: (open: boolean) => set({ supplyModalOpen: open }),
+    setActiveDialogueRegularId: (id: RegularId | null, source: DialogueSource = 'npc') =>
+      set({
+        activeDialogueRegularId: id,
+        activeDialogueSource: source,
+      }),
     setBackpackModalOpen: (open: boolean, tab?: BackpackTab) =>
       set((s) => ({
         backpackModalOpen: open,
@@ -1195,11 +1417,33 @@ export const useGameStore = create<GameStore>((set, get) => {
         sleepModalOpen: phase === 'playing' ? cur.sleepModalOpen : false,
         roasterModalOpen: phase === 'playing' ? cur.roasterModalOpen : false,
         cityModalOpen: phase === 'playing' ? cur.cityModalOpen : false,
+        marketModalOpen: phase === 'playing' ? cur.marketModalOpen : false,
+        supplyModalOpen: phase === 'playing' ? cur.supplyModalOpen : false,
+        activeDialogueRegularId: phase === 'playing' ? cur.activeDialogueRegularId : null,
         backpackModalOpen: phase === 'playing' ? cur.backpackModalOpen : false,
         activeChestId: phase === 'playing' ? cur.activeChestId : null,
         activeDryingRackId: phase === 'playing' ? cur.activeDryingRackId : null,
         placementItemId: phase === 'playing' ? cur.placementItemId : null,
       }));
+    },
+
+    continueGame: () => {
+      const s = get();
+      audioEngine.playUiClick();
+      audioEngine.setRainAmbient(s.weather === 'rainy');
+      set({
+        gamePhase: 'playing',
+        sleepModalOpen: false,
+        roasterModalOpen: false,
+        cityModalOpen: false,
+        marketModalOpen: false,
+        supplyModalOpen: false,
+        activeDialogueRegularId: null,
+        backpackModalOpen: false,
+        activeChestId: null,
+        activeDryingRackId: null,
+        placementItemId: null,
+      });
     },
 
     setZoom: (zoom: number) => {
@@ -1238,11 +1482,24 @@ export const useGameStore = create<GameStore>((set, get) => {
       });
     },
 
+    setAnimationTimingMode: (mode: AnimationTimingMode) => {
+      audioEngine.playUiClick();
+      persistAnimationTimingMode(mode);
+      set({ animationTimingMode: mode });
+    },
+
     advanceClockMinutes: (minutes: number) => {
-      set((s) => ({
-        timeMinutes: Math.min(23 * 60 + 50, s.timeMinutes + minutes),
-        caffeinatedMinutesRemaining: Math.max(0, s.caffeinatedMinutesRemaining - minutes),
-      }));
+      set((s) => {
+        const nextBuff = Math.max(0, s.caffeinatedMinutesRemaining - minutes);
+        return {
+          timeMinutes: Math.min(23 * 60 + 50, s.timeMinutes + minutes),
+          caffeinatedMinutesRemaining: nextBuff,
+          characters: {
+            ...s.characters,
+            caffeinatedMinutesRemaining: nextBuff,
+          },
+        };
+      });
     },
 
     saveGameNow: (mode: 'auto' | 'manual' = 'manual') => {
@@ -1250,6 +1507,7 @@ export const useGameStore = create<GameStore>((set, get) => {
       const meta = autoPersist(extractSim(s), mode);
       set({
         lastSavedMeta: meta ?? s.lastSavedMeta,
+        hasSavedGame: meta !== null || s.hasSavedGame,
         saveToastMessage: 'Farm Saved ✓',
       });
     },
@@ -1257,7 +1515,8 @@ export const useGameStore = create<GameStore>((set, get) => {
     clearToast: () => set({ toastMessage: null }),
     clearSaveToast: () => set({ saveToastMessage: null }),
 
-    getTileFlagsAt: (tx: number, ty: number) => getTileFlags(ACTIVE_MAP, tx, ty),
+    getTileFlagsAt: (tx: number, ty: number) =>
+      getWorldTileFlags(getWorldMap(get().activeMapId), tx, ty),
 
     resetFarm: () => {
       clearFarmStorage();
@@ -1267,13 +1526,24 @@ export const useGameStore = create<GameStore>((set, get) => {
         soundVolume: get().soundVolume,
         muted: get().muted,
       });
+      audioEngine.playUiClick();
       audioEngine.setRainAmbient(fresh.weather === 'rainy');
       set({
         ...fresh,
         gamePhase: 'playing',
+        hasSavedGame: meta !== null,
         sleepModalOpen: false,
         roasterModalOpen: false,
         cityModalOpen: false,
+        marketModalOpen: false,
+        supplyModalOpen: false,
+        activeDialogueRegularId: null,
+        warpSpawnDirective: {
+          mapId: 'hillside_farm',
+          tx: landmarks.spawnTile.tx,
+          ty: landmarks.spawnTile.ty,
+          seq: actionSeq++,
+        },
         backpackModalOpen: false,
         activeChestId: null,
         activeDryingRackId: null,

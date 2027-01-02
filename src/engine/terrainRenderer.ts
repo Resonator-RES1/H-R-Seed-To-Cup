@@ -10,8 +10,9 @@
  *   and invalidated via `updateCacheTexture()` strictly on tile/path mutation.
  */
 
-import { Container, Graphics, Sprite } from 'pixi.js';
-import { FarmMapConfig, MapLandmarks } from '../data/maps/hillsideFarm';
+import { Container, Graphics, Rectangle, Renderer, Sprite, Texture, TilingSprite } from 'pixi.js';
+import type { WorldMapConfig } from '../data/maps/worldMapTypes';
+import { buildConnectedTilePoints } from './art/primitives';
 import {
   BIT_E,
   BIT_N,
@@ -22,6 +23,7 @@ import {
   CORNER_SE,
   CORNER_SW,
   CardinalDir,
+  CardinalMask,
   InnerCornerDir,
   computeCardinalMask,
   computeInnerCornerMask,
@@ -35,16 +37,18 @@ import {
   tileHash,
   tileHashFloat,
 } from './coords';
-import { fbm2D } from './prng';
+import { fbm2D, hashSeed } from './prng';
+import { getRiverBankX, sampleRiverSpan } from './art/riverSpline';
 import {
   SpriteRegistry,
+  getConnectedSoilInnerCorner,
   getConnectedSoilTexture,
   getConnectedStonePathInnerCorner,
   getConnectedStonePathTexture,
-  getConnectedTerraceWallTexture,
+  getConnectedWetSoilOverlay,
   getEdgeGrassSkirt,
 } from './spriteRegistry';
-import { PALETTE, PlacedObject, TileData } from './worldConfig';
+import { PALETTE, PlacedObject, TileData, du } from './worldConfig';
 
 /** Top meadow bleed above y = 0 so 70 du Cabin roof & 56 du northern pines never clip against void. */
 export const WORLD_TOP_BLEED_PX = 144;
@@ -122,21 +126,340 @@ function drawCloverSprig(g: Graphics, x: number, y: number): void {
   g.circle(x, y - 3.6, 2.2).fill({ color: 0x7da04e, alpha: 0.78 });
 }
 
+/** Draws a smooth open quadratic curve through sampled polyline points (eliminates polyline kinks). */
+function traceSmoothCurve(g: Graphics, pts: Array<{ x: number; y: number }>, moveToFirst = true): void {
+  if (pts.length === 0) return;
+  if (moveToFirst) g.moveTo(pts[0].x, pts[0].y);
+  else g.lineTo(pts[0].x, pts[0].y);
+  if (pts.length === 1) return;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const mx = (pts[i].x + pts[i + 1].x) * 0.5;
+    const my = (pts[i].y + pts[i + 1].y) * 0.5;
+    g.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+  }
+  const last = pts[pts.length - 1];
+  g.lineTo(last.x, last.y);
+}
+
 /**
- * Builds Layer 1 (`backLayer`) static organic landscape:
- * - Continuous 2D world-space noise meadow washes (`fbm2D(wx, wy)`) from `-WORLD_TOP_BLEED_PX` to `worldH + 32`
- * - Seeded-jitter dirt footpaths with noise-drifted warm center tint & directional edge transition fringes
- * - Seeded-jitter west stream banks & mossy shore stones
- * - 4-bit horizontally connected retaining stone terrace wall, wooden stairs, and footbridge
+ * Draws a continuous horizontal mossy highland stone retaining wall spanning [startTx..endTx]
+ * with zero tile-boundary mortar seams, chunkier staggered fieldstones, deeper scalloped moss
+ * overhang, cool-umber South shadow skirt, and finished rounded end-cap stones on both ends.
+ */
+function drawContinuousMossyTerraceWall(
+  g: Graphics,
+  startTx: number,
+  endTx: number,
+  wallY: number
+): void {
+  const xStart = startTx * TILE_SIZE;
+  const xEnd = (endTx + 1) * TILE_SIZE;
+  const runW = xEnd - xStart;
+  const topY = wallY * TILE_SIZE + 8;
+  const botY = wallY * TILE_SIZE + TILE_SIZE + 2;
+  const wallH = botY - topY; // ~58px retaining face
+  const seed = tileHash(startTx, endTx, 701);
+
+  // 1. Continuous 3-5 du cool-umber South drop shadow skirt grounding the terrace wall
+  g.roundRect(xStart + 2, botY - 4, runW - 2, 18, 6).fill({ color: 0x2a2417, alpha: 0.28 });
+  g.roundRect(xStart + 4, botY - 2, runW - 6, 11, 5).fill({ color: 0x211b10, alpha: 0.22 });
+
+  // 2. Deep cool-warm mortar core backing across the entire run (zero vertical tile seams)
+  g.roundRect(xStart + 1, topY + 2, runW - 2, wallH - 2, 10)
+    .fill(0x524c44)
+    .stroke({ width: 2.2, color: PALETTE.espressoInk, join: 'round' });
+
+  // 3. Staggered chunkier mossy highland fieldstones spanning smoothly across 64px tile joints
+  const stonePalette = [0x8b867d, 0x9b958b, 0x7e7a72, 0xa39c90, 0x858077];
+  const courseHeights = [19, 19, 18]; // 3 substantial courses totaling 56px
+  const quoinW = 24; // finished corner/end-cap stone width on both run terminators
+
+  let cy = topY + 3;
+  for (let row = 0; row < courseHeights.length; row++) {
+    const ch = courseHeights[row];
+    const rowTop = cy;
+    const isBottom = row === courseHeights.length - 1;
+    cy += ch;
+
+    // Left & right finished rounded corner/end-cap quoin stones
+    const drawStone = (
+      sx: number,
+      sy: number,
+      sw: number,
+      sh: number,
+      col: number,
+      roundL: number,
+      roundR: number,
+      stoneIdx: number
+    ) => {
+      const r = Math.min(7, sw * 0.25, sh * 0.36);
+      const pts = [
+        sx + (roundL ? r : 2.5),
+        sy,
+        sx + sw - (roundR ? r : 2.5),
+        sy,
+        sx + sw,
+        sy + (roundR ? r : 3.2),
+        sx + sw,
+        sy + sh - (roundR ? r : 3.2),
+        sx + sw - (roundR ? r : 2.5),
+        sy + sh,
+        sx + (roundL ? r : 2.5),
+        sy + sh,
+        sx,
+        sy + sh - (roundL ? r : 3.2),
+        sx,
+        sy + (roundL ? r : 3.2),
+      ];
+      g.poly(pts, true)
+        .fill(col)
+        .stroke({ width: 1.65, color: isBottom ? 0x3b342b : 0x453e35, join: 'round', alpha: 0.88 });
+
+      // Top-left warm sunlit bevel highlight (consistent global top-left light source)
+      g.moveTo(sx + 3.5, sy + sh * 0.58)
+        .lineTo(sx + 3.5, sy + 3.5)
+        .lineTo(sx + sw - 5, sy + 3.5)
+        .stroke({ width: 2.0, color: 0xcbc4b6, alpha: 0.56, cap: 'round', join: 'round' });
+
+      // Soft bottom-right cool-tinted shade bevel
+      g.moveTo(sx + 4, sy + sh - 2.6)
+        .lineTo(sx + sw - 3, sy + sh - 2.6)
+        .lineTo(sx + sw - 3, sy + 5)
+        .stroke({ width: 2.0, color: 0x4e4a45, alpha: 0.44, cap: 'round', join: 'round' });
+
+      // Occasional lichen/mineral speck or hairline weather crack
+      const h = tileHash(stoneIdx, row, seed);
+      if (h % 3 === 0 && sw > 26) {
+        g.ellipse(sx + sw * 0.66, sy + sh * 0.52, 4.2, 2.2).fill({ color: 0x738e4a, alpha: 0.42 });
+      }
+      if (h % 5 === 1 && sw > 30) {
+        g.moveTo(sx + sw * 0.34, sy + 5)
+          .lineTo(sx + sw * 0.38, sy + sh * 0.62)
+          .stroke({ width: 1.0, color: 0x454039, alpha: 0.55 });
+      }
+    };
+
+    // Draw finished left & right end-cap stones first (alternating width slightly for natural quoining)
+    const capWL = quoinW + (row % 2 === 1 ? 7 : 0);
+    const capWR = quoinW + (row % 2 === 0 ? 7 : 0);
+    const leftCol = stonePalette[tileHash(startTx, row, 109) % stonePalette.length];
+    const rightCol = stonePalette[tileHash(endTx, row, 211) % stonePalette.length];
+
+    if (runW <= capWL + capWR + 6) {
+      drawStone(xStart + 2, rowTop + 1, runW - 4, ch - 2, leftCol, 1, 1, startTx + row);
+      continue;
+    }
+
+    drawStone(xStart + 2, rowTop + 1, capWL - 3, ch - 2, leftCol, 1, 0, startTx * 13 + row);
+    drawStone(xEnd - capWR + 1, rowTop + 1, capWR - 3, ch - 2, rightCol, 0, 1, endTx * 17 + row);
+
+    // Fill interior run seamlessly across tile joints with varied chunky fieldstones (30–50px wide)
+    let px = xStart + capWL + 1;
+    const innerRight = xEnd - capWR - 1;
+    let sIdx = 0;
+    while (px < innerRight) {
+      const remaining = innerRight - px;
+      const hash = tileHash(sIdx + startTx * 7, row, seed + 31);
+      let sw = 30 + (hash % 21);
+      if (remaining < 46) sw = remaining;
+      else if (remaining - sw < 22) sw = Math.floor(remaining * 0.52);
+
+      const col = stonePalette[hash % stonePalette.length];
+      drawStone(px, rowTop + 1, Math.max(12, sw - 2.2), ch - 2, col, 0, 0, hash);
+      px += sw;
+      sIdx++;
+    }
+  }
+
+  // 4. Deeper scalloped mossy highland turf overhang draping organically over the top coping edge
+  // Wraps slightly around both finished ends so terminators never look abruptly chopped.
+  const mossTopPts: number[] = [];
+  const mossBotPts: number[] = [];
+  const overhangL = xStart - 2;
+  const overhangR = xEnd + 2;
+  const step = 16;
+  const steps = Math.max(2, Math.round((overhangR - overhangL) / step));
+
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const mx = overhangL + t * (overhangR - overhangL);
+    const waveTop = Math.sin(t * steps * 0.9 + seed * 0.01) * 1.8 + seededJitter(i, 1.5, seed + 51);
+    const isEnd = i === 0 || i === steps;
+    const endCurve = isEnd ? 4 : 0;
+    mossTopPts.push(mx, topY - 4 + waveTop + endCurve);
+
+    const lobe = (i % 2 === 0 ? 13 : 8.5) + seededJitter(i, 3.2, seed + 83);
+    const endWrap = isEnd ? 7 : 0;
+    mossBotPts.unshift(mx, topY + lobe + endWrap);
+  }
+
+  // Soft dark shadow beneath the overhanging moss drape
+  const shadowBotPts = mossBotPts.map((v, idx) => (idx % 2 === 1 ? v + 3.8 : v));
+  g.poly([...mossTopPts, ...shadowBotPts], true).fill({ color: 0x2a2417, alpha: 0.34 });
+
+  // Main lush moss turf body
+  g.poly([...mossTopPts, ...mossBotPts], true)
+    .fill(0x5e8238)
+    .stroke({ width: 1.9, color: 0x31451d, join: 'round' });
+
+  // Sunlit top-left moss ridge cushion highlights
+  for (let i = 0; i < steps; i++) {
+    const mx = overhangL + (i + 0.5) * ((overhangR - overhangL) / steps);
+    const h = tileHash(i, startTx, seed + 131);
+    const rX = 7 + (h % 5);
+    const rY = 4 + (h % 3);
+    g.ellipse(mx, topY + 1 + (h % 4), rX, rY).fill({
+      color: i % 2 === 0 ? 0x86ab54 : 0x719744,
+      alpha: 0.72,
+    });
+    if (h % 4 === 0) {
+      // Tiny draping moss tendril hanging down mortar gap
+      g.ellipse(mx, topY + 14 + (h % 6), 2.8, 5.0).fill({ color: 0x4f712f, alpha: 0.85 });
+    }
+  }
+
+  // Tiny grounded meadow grass tufts softening wall base seam along bottom
+  for (let gx = xStart + 18; gx < xEnd - 12; gx += 36) {
+    const h = tileHash(Math.floor(gx), wallY, 449);
+    if (h % 3 !== 1) {
+      drawSeamGrassTuft(g, gx + (h % 8) - 4, botY + 2, 0.85, 0x4f6d30);
+    }
+  }
+}
+
+/** Draws a single organically faceted highland boulder with top-left catchlight & optional moss cap. */
+function drawFacetedWaterfallBoulder(
+  g: Graphics,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  rotRad: number,
+  fillCol: number,
+  seed: number,
+  mossStyle: 'none' | 'cap' | 'shoulder'
+): void {
+  const verts = 9;
+  const cosR = Math.cos(rotRad);
+  const sinR = Math.sin(rotRad);
+  const pts: number[] = [];
+
+  for (let i = 0; i < verts; i++) {
+    const a = (i / verts) * Math.PI * 2;
+    const j = seededJitter(i, 0.16, seed);
+    // Flatten underside slightly so rock sits heavily into wet bank
+    const flatBot = Math.sin(a) > 0.35 ? 0.86 : 1.0;
+    const lx = Math.cos(a) * rx * (1 + j);
+    const ly = Math.sin(a) * ry * flatBot * (1 + seededJitter(i + 23, 0.14, seed));
+    pts.push(cx + lx * cosR - ly * sinR, cy + lx * sinR + ly * cosR);
+  }
+
+  // Wet base contact shadow beneath boulder
+  const shPts = pts.map((v, idx) => (idx % 2 === 0 ? v + 2.2 : v + 3.0));
+  g.poly(shPts, true).fill({ color: 0x1d374c, alpha: 0.34 });
+
+  // Main granite body with espresso contour
+  g.poly(pts, true)
+    .fill(fillCol)
+    .stroke({ width: 1.75, color: PALETTE.espressoInk, join: 'round' });
+
+  // Top-left sunlit stone facet highlight
+  const hiPts: number[] = [];
+  for (let i = 0; i < 5; i++) {
+    const a = Math.PI * 0.92 + (i / 4) * Math.PI * 0.92;
+    const lx = Math.cos(a) * rx * 0.68 - rx * 0.12;
+    const ly = Math.sin(a) * ry * 0.56 - ry * 0.14;
+    hiPts.push(cx + lx * cosR - ly * sinR, cy + lx * sinR + ly * cosR);
+  }
+  g.poly(hiPts, true).fill({ color: 0xb7b2a6, alpha: 0.42 });
+
+  // Cool lower-right damp stone shade band
+  const shadePts: number[] = [];
+  for (let i = 0; i < 5; i++) {
+    const a = Math.PI * 0.05 + (i / 4) * Math.PI * 0.82;
+    const lx = Math.cos(a) * rx * 0.72 + rx * 0.08;
+    const ly = Math.sin(a) * ry * 0.62 + ry * 0.12;
+    shadePts.push(cx + lx * cosR - ly * sinR, cy + lx * sinR + ly * cosR);
+  }
+  g.poly(shadePts, true).fill({ color: 0x3b444b, alpha: 0.32 });
+
+  if (mossStyle !== 'none') {
+    const mOffX = mossStyle === 'shoulder' ? -rx * 0.18 : -rx * 0.06;
+    const mOffY = -ry * 0.36;
+    const mRx = mossStyle === 'cap' ? rx * 0.72 : rx * 0.54;
+    const mRy = mossStyle === 'cap' ? ry * 0.46 : ry * 0.38;
+    g.ellipse(cx + mOffX, cy + mOffY, mRx, mRy).fill({ color: 0x62853a, alpha: 0.9 });
+    g.ellipse(cx + mOffX - 2, cy + mOffY - 1.5, mRx * 0.58, mRy * 0.52).fill({
+      color: 0x88ad56,
+      alpha: 0.74,
+    });
+  }
+}
+
+/**
+ * Draws asymmetric, staggered mossy highland boulder clusters flanking both sides of the
+ * terrace waterfall drop—anchored strictly to the shared `sampleRiverSpan` river spline.
+ */
+function drawWaterfallBankLedges(g: Graphics, wfTop: number): void {
+  const spanTop = sampleRiverSpan(wfTop + 2);
+  const spanUpper = sampleRiverSpan(wfTop + 18);
+  const spanMid = sampleRiverSpan(wfTop + 36);
+  const spanLow = sampleRiverSpan(wfTop + 52);
+  const spanBot = sampleRiverSpan(wfTop + 64);
+
+  // Deeper-blue vertical current basin shadow directly beneath the cascade crest
+  g.poly(
+    [
+      spanTop.leftInner + 2,
+      wfTop + 2,
+      spanTop.rightInner - 2,
+      wfTop + 2,
+      spanBot.rightInner - 2,
+      wfTop + 72,
+      spanBot.leftInner + 2,
+      wfTop + 72,
+    ],
+    true
+  ).fill({ color: 0x295f86, alpha: 0.72 });
+
+  // Plunge-pool cool depth halo below waterfall foam apron
+  g.ellipse(spanBot.centerX, wfTop + 66, spanBot.width * 0.56, 20).fill({
+    color: 0x225175,
+    alpha: 0.36,
+  });
+
+  // WEST BANK: Broad mossy shelf rock at crest + recessed wet mid-rib + sprawling lower river boulders
+  drawFacetedWaterfallBoulder(g, spanTop.leftInner - 14, wfTop + 10, 12.5, 9.5, -0.18, 0x888378, 9101, 'cap');
+  drawFacetedWaterfallBoulder(g, spanUpper.leftInner - 5, wfTop + 18, 17.5, 13.5, 0.12, 0x77736a, 9109, 'cap');
+  drawFacetedWaterfallBoulder(g, spanMid.leftInner - 2, wfTop + 38, 10.5, 9.0, -0.26, 0x64615b, 9117, 'none');
+  drawFacetedWaterfallBoulder(g, spanMid.leftInner - 13, wfTop + 44, 11.0, 8.2, 0.22, 0x827d73, 9125, 'shoulder');
+  drawFacetedWaterfallBoulder(g, spanBot.leftInner - 6, wfTop + 60, 15.0, 10.0, -0.1, 0x89847a, 9133, 'shoulder');
+  drawFacetedWaterfallBoulder(g, spanBot.leftInner + 6, wfTop + 67, 6.2, 4.4, 0.25, 0x76726a, 9141, 'none');
+
+  // EAST BANK: Distinct non-mirrored staggered outcrop—high twin capstones, jutting mid granite slab, low cobble cluster
+  drawFacetedWaterfallBoulder(g, spanTop.rightInner + 7, wfTop + 8, 11.5, 8.8, 0.24, 0x837e74, 9203, 'cap');
+  drawFacetedWaterfallBoulder(g, spanUpper.rightInner + 14, wfTop + 22, 13.0, 10.2, -0.16, 0x7b766d, 9211, 'shoulder');
+  drawFacetedWaterfallBoulder(g, spanMid.rightInner + 3, wfTop + 30, 15.5, 12.2, 0.18, 0x6b6760, 9219, 'shoulder');
+  drawFacetedWaterfallBoulder(g, spanLow.rightInner + 5, wfTop + 49, 12.2, 9.2, -0.22, 0x767269, 9227, 'none');
+  drawFacetedWaterfallBoulder(g, spanBot.rightInner + 11, wfTop + 61, 11.2, 7.6, 0.14, 0x8b867c, 9235, 'cap');
+  drawFacetedWaterfallBoulder(g, spanBot.rightInner - 3, wfTop + 64, 7.2, 5.2, -0.2, 0x706c64, 9243, 'none');
+}
+
+/**
+ * Builds Layer 1 (`backLayer`) static organic landscape for ANY `WorldMapConfig`
+ * (`hillside_farm` or `highland_town`) and flattens all static ground geometry into a single
+ * PixiJS `RenderTexture` baked at **`resolution: 1`** so even the 48×36 village (`3136×2512`)
+ * stays safely below Android/mobile WebGL's `4096×4096` texture cap (1 draw call at runtime).
+ * Returns `bakedBackTexture` so `WorldStage` can explicitly `.destroy(true)` it on map swap.
  */
 export function buildOrganicBackLayer(
+  renderer: Renderer,
   backLayer: Container,
   waterAnimLayer: Graphics,
-  map: FarmMapConfig,
-  landmarks: MapLandmarks,
+  map: WorldMapConfig,
   tiles: TileData[][],
   registry: SpriteRegistry
-): void {
+): { bakedBackTexture: Texture } {
   const worldW = map.cols * TILE_SIZE;
   const worldH = map.rows * TILE_SIZE;
   const g = new Graphics();
@@ -146,12 +469,14 @@ export function buildOrganicBackLayer(
     PALETTE.hillsideSage
   );
 
-  // Subtle sunlit warmth on the elevated north terrace above the retaining wall
-  const terraceH = map.wallRow * TILE_SIZE + 16;
-  g.rect(-32, -WORLD_TOP_BLEED_PX, worldW + 64, terraceH + WORLD_TOP_BLEED_PX).fill({
-    color: 0x9fb36c,
-    alpha: 0.85,
-  });
+  // Subtle sunlit warmth on the elevated north terrace (Farm only)
+  if (map.hasTerrace && map.wallRow > 0) {
+    const terraceH = map.wallRow * TILE_SIZE + 16;
+    g.rect(-32, -WORLD_TOP_BLEED_PX, worldW + 64, terraceH + WORLD_TOP_BLEED_PX).fill({
+      color: 0x9fb36c,
+      alpha: 0.85,
+    });
+  }
 
   // 2. Continuous 2D World-Space Ground Noise Field (wx, wy)
   // Overlapping soft feathered watercolor dabs driven strictly by smooth fbm2D(wx, wy)
@@ -345,151 +670,319 @@ export function buildOrganicBackLayer(
     }
   }
 
-  // 5. Seeded-Jitter West Winding Stream Bed & Organic Riverbanks (extended into top bleed)
-  const streamCenter = (y: number) => 128 + Math.sin(y * 0.0085) * 14;
-  const bankOuterL: number[] = [];
-  const bankInnerL: number[] = [];
-  const bankInnerR: number[] = [];
-  const bankOuterR: number[] = [];
-  const shorePointsL: Array<{ x: number; y: number }> = [];
-  const shorePointsR: Array<{ x: number; y: number }> = [];
+  // 4b. Highland Village Cobblestone Market Square Plaza (`map.cobbleRects`)
+  const cobbleRects = map.cobbleRects ?? [];
+  for (let rIdx = 0; rIdx < cobbleRects.length; rIdx++) {
+    const r = cobbleRects[rIdx];
+    const x0 = r.minTx * TILE_SIZE + 4;
+    const y0 = r.minTy * TILE_SIZE + 4;
+    const x1 = (r.maxTx + 1) * TILE_SIZE - 4;
+    const y1 = (r.maxTy + 1) * TILE_SIZE - 4;
 
-  let bankIdx = 0;
-  for (let y = -WORLD_TOP_BLEED_PX; y <= worldH + 24; y += 22) {
-    const cx = streamCenter(y);
-    const jL = seededJitter(bankIdx, 5.5, 401);
-    const jR = seededJitter(bankIdx, 5.5, 509);
-    const jInnerL = seededJitter(bankIdx, 3.5, 613);
-    const jInnerR = seededJitter(bankIdx, 3.5, 719);
+    // Outer mossy curb & soft warm mortar bed
+    g.roundRect(x0 - 8, y0 - 8, x1 - x0 + 16, y1 - y0 + 16, 14).fill({ color: 0x6f675b, alpha: 0.45 });
+    g.roundRect(x0, y0, x1 - x0, y1 - y0, 10)
+      .fill(0xa89d8e)
+      .stroke({ width: 2.2, color: 0x5c5449, join: 'round' });
 
-    const olx = cx - 61 + jL;
-    const orx = cx + 61 + jR;
-    bankOuterL.push(olx, y);
-    bankInnerL.push(cx - 48 + jInnerL, y);
-    bankInnerR.unshift(cx + 48 + jInnerR, y);
-    bankOuterR.unshift(orx, y);
-
-    if (y > 24 && y < worldH - 24 && bankIdx % 3 === 0) {
-      shorePointsL.push({ x: olx, y });
-      shorePointsR.push({ x: orx, y });
+    // Interlocking warm highland flagstones across entire plaza
+    const stoneCols = [0xc7bdb0, 0xbab0a2, 0xcfc5b7, 0xb0a698, 0xc2b8aa];
+    const rowH = 26;
+    let rowIdx = 0;
+    for (let sy = y0 + 5; sy < y1 - 8; sy += rowH) {
+      const sh = Math.min(rowH - 3, y1 - 5 - sy);
+      if (sh < 10) break;
+      let sx = x0 + 5 + (rowIdx % 2) * 18;
+      let colIdx = 0;
+      while (sx < x1 - 8) {
+        const h = tileHash(colIdx + rowIdx * 31, rIdx, 617);
+        const sw = Math.min(28 + (h % 20), x1 - 5 - sx);
+        if (sw < 12) break;
+        const fill = stoneCols[h % stoneCols.length];
+        g.roundRect(sx, sy, sw - 2.5, sh, 4.5)
+          .fill(fill)
+          .stroke({ width: 1.15, color: 0x736b60, alpha: 0.72 });
+        g.moveTo(sx + 3, sy + 2.5)
+          .lineTo(sx + sw - 6, sy + 2.5)
+          .stroke({ width: 1.3, color: 0xe6dfd3, alpha: 0.45, cap: 'round' });
+        if (h % 11 === 0) {
+          g.ellipse(sx + sw * 0.5, sy + sh + 0.5, 5, 2.2).fill({ color: 0x6b8742, alpha: 0.48 });
+        }
+        sx += sw;
+        colIdx++;
+      }
+      rowIdx++;
     }
-    bankIdx++;
+
+    // Perimeter grass sprigs breaking plaza curb seam
+    for (let gx = x0 + 16; gx < x1 - 12; gx += 42) {
+      drawSeamGrassTuft(g, gx, y0 - 2, 0.85, 0x567332);
+      drawSeamGrassTuft(g, gx + 14, y1 + 4, 0.88, 0x567332);
+    }
   }
 
-  // Soft outer meadow-to-sand biome blend halo along stream embankment
-  g.poly([...bankOuterL, ...bankOuterR], true)
-    .fill(0xc9a36f)
-    .stroke({ width: 1.8, color: 0x6b4e33, join: 'round' });
-  g.poly([...bankInnerL, ...bankInnerR], true)
-    .fill(PALETTE.waterMid)
-    .stroke({ width: 2.2, color: PALETTE.waterDeep, join: 'round' });
+  // 4c. Southeast Highland Overlook Timber Viewing Deck (`map.overlookRects`)
+  const overlookRects = map.overlookRects ?? [];
+  for (let oIdx = 0; oIdx < overlookRects.length; oIdx++) {
+    const r = overlookRects[oIdx];
+    const x0 = r.minTx * TILE_SIZE + 4;
+    const y0 = r.minTy * TILE_SIZE + 4;
+    const x1 = (r.maxTx + 1) * TILE_SIZE - 4;
+    const y1 = (r.maxTy + 1) * TILE_SIZE - 4;
+    const dw = x1 - x0;
+    const dh = y1 - y0;
 
-  // Recessed Riverbank Inner Drop-Shadow Lip: top-left light casts an inner ledge shadow along the
-  // western/upper bank into the water, paired with a soft catchlight on the opposite sunlit bank
-  if (bankInnerL.length >= 4) {
-    g.moveTo(bankInnerL[0] + 5.5, bankInnerL[1]);
-    for (let i = 2; i < bankInnerL.length; i += 2) {
-      g.lineTo(bankInnerL[i] + 5.5, bankInnerL[i + 1]);
+    // Deep South cliff drop shadow & timber support piers
+    g.roundRect(x0 + 4, y1 - 2, dw - 4, 24, 6).fill({ color: 0x241e12, alpha: 0.32 });
+    g.roundRect(x0, y1 - 6, dw, 14, 4).fill(PALETTE.woodDark).stroke({ width: 2.0, color: PALETTE.espressoInk });
+    for (let px = x0 + 18; px < x1 - 12; px += 64) {
+      g.rect(px, y1 + 2, 12, 14).fill(0x523118).stroke({ width: 1.6, color: PALETTE.espressoInk });
     }
-    g.stroke({ width: 9.5, color: 0x1d384f, alpha: 0.34, join: 'round', cap: 'round' });
 
-    g.moveTo(bankInnerL[0] + 2.2, bankInnerL[1]);
-    for (let i = 2; i < bankInnerL.length; i += 2) {
-      g.lineTo(bankInnerL[i] + 2.2, bankInnerL[i + 1]);
+    // Main weathered cedar deck planks
+    g.roundRect(x0, y0, dw, dh, 6)
+      .fill(0xcf9f69)
+      .stroke({ width: 2.2, color: PALETTE.espressoInk, join: 'round' });
+    for (let py = y0 + 16; py < y1 - 6; py += 16) {
+      g.moveTo(x0 + 3, py).lineTo(x1 - 3, py).stroke({ width: 1.35, color: 0x7c502c, alpha: 0.78 });
+      const buttX = x0 + 48 + ((Math.round(py) * 37) % Math.max(40, dw - 96));
+      g.moveTo(buttX, py - 15).lineTo(buttX, py).stroke({ width: 1.1, color: 0x7c502c, alpha: 0.65 });
+      g.circle(buttX - 5, py - 8, 1.2).fill(0x4b2e17);
+      g.circle(buttX + 5, py - 8, 1.2).fill(0x4b2e17);
     }
-    g.stroke({ width: 3.6, color: 0x162b3e, alpha: 0.52, join: 'round', cap: 'round' });
+
+    // Low South & East wooden deck safety railings along cliff rim
+    g.rect(x0 + 2, y1 - 10, dw - 4, 7).fill(PALETTE.woodMid).stroke({ width: 1.8, color: PALETTE.espressoInk });
+    g.rect(x1 - 9, y0 + 2, 7, dh - 4).fill(PALETTE.woodMid).stroke({ width: 1.8, color: PALETTE.espressoInk });
   }
-  if (bankInnerR.length >= 4) {
-    g.moveTo(bankInnerR[0] - 2.2, bankInnerR[1]);
-    for (let i = 2; i < bankInnerR.length; i += 2) {
-      g.lineTo(bankInnerR[i] - 2.2, bankInnerR[i + 1]);
+
+  // 5. Stream & Riverbanks (Farm full-height spline stream OR Village SW curved brook)
+  let bridgeCenterX = -1;
+  if (map.hasTerrace && map.waterCols.length > 0) {
+    const bankOuterLPts: Array<{ x: number; y: number }> = [];
+    const bankInnerLPts: Array<{ x: number; y: number }> = [];
+    const bankInnerRPts: Array<{ x: number; y: number }> = [];
+    const bankOuterRPts: Array<{ x: number; y: number }> = [];
+    const shorePointsL: Array<{ x: number; y: number }> = [];
+    const shorePointsR: Array<{ x: number; y: number }> = [];
+
+    let bankIdx = 0;
+    for (let y = -WORLD_TOP_BLEED_PX; y <= worldH + 24; y += 16) {
+      const olx = getRiverBankX(y, 'left', 'outer');
+      const ilx = getRiverBankX(y, 'left', 'inner');
+      const irx = getRiverBankX(y, 'right', 'inner');
+      const orx = getRiverBankX(y, 'right', 'outer');
+
+      bankOuterLPts.push({ x: olx, y });
+      bankInnerLPts.push({ x: ilx, y });
+      bankInnerRPts.unshift({ x: irx, y });
+      bankOuterRPts.unshift({ x: orx, y });
+
+      if (y > 24 && y < worldH - 24 && bankIdx % 4 === 0) {
+        shorePointsL.push({ x: olx, y });
+        shorePointsR.push({ x: orx, y });
+      }
+      bankIdx++;
     }
-    g.stroke({ width: 2.2, color: 0xaad6ea, alpha: 0.28, join: 'round', cap: 'round' });
-  }
 
-  const bridgeMinY = landmarks.bridgeRow * TILE_SIZE - 14;
-  const bridgeMaxY = (landmarks.bridgeRow + 1) * TILE_SIZE + 14;
-  const wallMinY = map.wallRow * TILE_SIZE - 10;
-  const wallMaxY = (map.wallRow + 1) * TILE_SIZE + 18;
+    g.moveTo(bankOuterLPts[0].x, bankOuterLPts[0].y);
+    traceSmoothCurve(g, bankOuterLPts, false);
+    traceSmoothCurve(g, bankOuterRPts, false);
+    g.closePath()
+      .fill(0xc9a36f)
+      .stroke({ width: 1.8, color: 0x6b4e33, join: 'round' });
 
-  const drawBankAccent = (pt: { x: number; y: number }, side: -1 | 1, idx: number) => {
-    if (pt.y > bridgeMinY && pt.y < bridgeMaxY) return;
-    if (pt.y > wallMinY && pt.y < wallMaxY) return;
-    const h = tileHash(idx, side === -1 ? 13 : 29, 88);
-    // Soft biome-blend grass bleed overlapping bank seam
-    g.ellipse(pt.x + side * 4, pt.y, 7, 11).fill({ color: PALETTE.hillsideSage, alpha: 0.28 });
-    if (h % 3 === 0) {
-      const rx = 7 + (h % 5);
-      const ry = rx * 0.68;
-      g.ellipse(pt.x + side * 2, pt.y, rx, ry)
-        .fill(PALETTE.terraceStone)
-        .stroke({ width: 1.4, color: 0x5c5850 });
-      g.ellipse(pt.x + side * 2 - 1.5, pt.y - 1.5, rx * 0.55, ry * 0.45).fill({
-        color: 0xd0cbc0,
-        alpha: 0.65,
-      });
-      g.ellipse(pt.x + side * (rx + 2), pt.y + 4, 4.2, 3.0)
+    g.moveTo(bankInnerLPts[0].x, bankInnerLPts[0].y);
+    traceSmoothCurve(g, bankInnerLPts, false);
+    traceSmoothCurve(g, bankInnerRPts, false);
+    g.closePath()
+      .fill(PALETTE.waterMid)
+      .stroke({ width: 2.2, color: PALETTE.waterDeep, join: 'round' });
+
+    if (bankInnerLPts.length >= 3) {
+      traceSmoothCurve(
+        g,
+        bankInnerLPts.map((p) => ({ x: p.x + 5.5, y: p.y }))
+      );
+      g.stroke({ width: 9.5, color: 0x1d384f, alpha: 0.34, join: 'round', cap: 'round' });
+
+      traceSmoothCurve(
+        g,
+        bankInnerLPts.map((p) => ({ x: p.x + 2.2, y: p.y }))
+      );
+      g.stroke({ width: 3.6, color: 0x162b3e, alpha: 0.52, join: 'round', cap: 'round' });
+    }
+    if (bankInnerRPts.length >= 3) {
+      traceSmoothCurve(
+        g,
+        bankInnerRPts.map((p) => ({ x: p.x - 2.2, y: p.y }))
+      );
+      g.stroke({ width: 2.2, color: 0xaad6ea, alpha: 0.28, join: 'round', cap: 'round' });
+    }
+
+    const bridgeMinY = map.bridgeRow * TILE_SIZE - 14;
+    const bridgeMaxY = (map.bridgeRow + 1) * TILE_SIZE + 14;
+    const wallMinY = map.wallRow * TILE_SIZE - 10;
+    const wallMaxY = (map.wallRow + 1) * TILE_SIZE + 18;
+
+    const drawBankAccent = (pt: { x: number; y: number }, side: -1 | 1, idx: number) => {
+      if (pt.y > bridgeMinY && pt.y < bridgeMaxY) return;
+      if (pt.y > wallMinY && pt.y < wallMaxY) return;
+      const h = tileHash(idx, side === -1 ? 13 : 29, 88);
+      g.ellipse(pt.x + side * 4, pt.y, 7, 11).fill({ color: PALETTE.hillsideSage, alpha: 0.28 });
+      if (h % 3 === 0) {
+        const rx = 7 + (h % 5);
+        const ry = rx * 0.68;
+        g.ellipse(pt.x + side * 2, pt.y, rx, ry)
+          .fill(PALETTE.terraceStone)
+          .stroke({ width: 1.4, color: 0x5c5850 });
+        g.ellipse(pt.x + side * 2 - 1.5, pt.y - 1.5, rx * 0.55, ry * 0.45).fill({
+          color: 0xd0cbc0,
+          alpha: 0.65,
+        });
+        g.ellipse(pt.x + side * (rx + 2), pt.y + 4, 4.2, 3.0)
+          .fill(PALETTE.terraceStoneLight)
+          .stroke({ width: 1.1, color: 0x5c5850 });
+      } else {
+        drawSeamGrassTuft(g, pt.x + side * 4, pt.y + 2, 1.0, 0x557333);
+        if (h % 2 === 0) {
+          drawCloverSprig(g, pt.x + side * 12, pt.y + 4);
+        }
+      }
+    };
+
+    shorePointsL.forEach((pt, i) => drawBankAccent(pt, -1, i));
+    shorePointsR.forEach((pt, i) => drawBankAccent(pt, 1, i));
+
+    const streamStones: [number, number, number][] = [
+      [getRiverBankX(340, 'left', 'inner') + 26, 340, 10],
+      [getRiverBankX(390, 'right', 'inner') - 24, 390, 8],
+      [getRiverBankX(680, 'left', 'inner') + 24, 680, 9],
+      [getRiverBankX(820, 'right', 'inner') - 22, 820, 11],
+    ];
+    for (const [sx, sy, sr] of streamStones) {
+      g.ellipse(sx, sy + 2, sr + 1.5, sr * 0.78).fill({ color: PALETTE.waterDeep, alpha: 0.4 });
+      g.ellipse(sx, sy, sr, sr * 0.72)
         .fill(PALETTE.terraceStoneLight)
-        .stroke({ width: 1.1, color: 0x5c5850 });
-    } else {
-      drawSeamGrassTuft(g, pt.x + side * 4, pt.y + 2, 1.0, 0x557333);
-      if (h % 2 === 0) {
-        drawCloverSprig(g, pt.x + side * 12, pt.y + 4);
+        .stroke({ width: 1.5, color: 0x5b574f });
+    }
+
+    bridgeCenterX = sampleRiverSpan(map.bridgeRow * TILE_SIZE + 32).centerX;
+  } else if (map.waterTiles.length > 0 && map.waterCols.length > 0) {
+    // Highland Village SW brook flowing smoothly through map.waterTiles
+    let minWy = worldH;
+    let maxWy = 0;
+    for (const wt of map.waterTiles) {
+      minWy = Math.min(minWy, wt.ty * TILE_SIZE);
+      maxWy = Math.max(maxWy, (wt.ty + 1) * TILE_SIZE);
+    }
+    const minCol = Math.min(...map.waterCols);
+    const maxCol = Math.max(...map.waterCols);
+    const baseCenter = ((minCol + maxCol + 1) * TILE_SIZE) * 0.5;
+    const halfSpan = ((maxCol - minCol + 1) * TILE_SIZE) * 0.5;
+
+    const outerL: Array<{ x: number; y: number }> = [];
+    const innerL: Array<{ x: number; y: number }> = [];
+    const innerR: Array<{ x: number; y: number }> = [];
+    const outerR: Array<{ x: number; y: number }> = [];
+
+    for (let y = minWy - 8; y <= maxWy + 28; y += 20) {
+      const sway = Math.sin(y * 0.008) * 14 + Math.cos(y * 0.017) * 5;
+      const cx = baseCenter + sway;
+      outerL.push({ x: cx - halfSpan - 12, y });
+      innerL.push({ x: cx - halfSpan + 6, y });
+      innerR.unshift({ x: cx + halfSpan - 6, y });
+      outerR.unshift({ x: cx + halfSpan + 12, y });
+    }
+
+    // Spring-fed headwater pond cap
+    g.ellipse(baseCenter, minWy + 10, halfSpan + 14, 26)
+      .fill(0xc9a36f)
+      .stroke({ width: 1.8, color: 0x6b4e33 });
+    g.moveTo(outerL[0].x, outerL[0].y);
+    traceSmoothCurve(g, outerL, false);
+    traceSmoothCurve(g, outerR, false);
+    g.closePath().fill(0xc9a36f).stroke({ width: 1.8, color: 0x6b4e33, join: 'round' });
+
+    g.ellipse(baseCenter, minWy + 14, halfSpan - 4, 18).fill(PALETTE.waterMid);
+    g.moveTo(innerL[0].x, innerL[0].y);
+    traceSmoothCurve(g, innerL, false);
+    traceSmoothCurve(g, innerR, false);
+    g.closePath().fill(PALETTE.waterMid).stroke({ width: 2.2, color: PALETTE.waterDeep, join: 'round' });
+
+    // Recessed western shadow lip on village stream
+    traceSmoothCurve(
+      g,
+      innerL.map((p) => ({ x: p.x + 3.5, y: p.y }))
+    );
+    g.stroke({ width: 5.5, color: 0x1a3347, alpha: 0.36, cap: 'round' });
+
+    // Mossy boulders framing the brook headwater spring
+    drawFacetedWaterfallBoulder(g, baseCenter - 36, minWy - 2, 16, 11, -0.15, 0x888378, 9301, 'cap');
+    drawFacetedWaterfallBoulder(g, baseCenter + 28, minWy + 2, 14, 10, 0.2, 0x7b766d, 9309, 'shoulder');
+
+    const by = map.bridgeRow * TILE_SIZE + 32;
+    bridgeCenterX = baseCenter + Math.sin(by * 0.008) * 14 + Math.cos(by * 0.017) * 5;
+  }
+
+  // 6. Continuous Mossy Highland Stone Retaining Wall Runs (Farm Terrace only)
+  if (map.hasTerrace && map.wallRow >= 0 && map.wallRow < map.rows) {
+    const wallY = map.wallRow;
+    let runStart = -1;
+    for (let tx = 0; tx <= map.cols; tx++) {
+      const isWall = tx < map.cols && tiles[wallY][tx].terrain === 'terrace_wall';
+      if (isWall && runStart === -1) {
+        runStart = tx;
+      } else if (!isWall && runStart !== -1) {
+        drawContinuousMossyTerraceWall(g, runStart, tx - 1, wallY);
+        runStart = -1;
       }
     }
-  };
-
-  shorePointsL.forEach((pt, i) => drawBankAccent(pt, -1, i));
-  shorePointsR.forEach((pt, i) => drawBankAccent(pt, 1, i));
-
-  const streamStones: [number, number, number][] = [
-    [112, 340, 10],
-    [148, 390, 8],
-    [104, 680, 9],
-    [152, 820, 11],
-  ];
-  for (const [sx, sy, sr] of streamStones) {
-    g.ellipse(sx, sy + 2, sr + 1.5, sr * 0.78).fill({ color: PALETTE.waterDeep, alpha: 0.4 });
-    g.ellipse(sx, sy, sr, sr * 0.72)
-      .fill(PALETTE.terraceStoneLight)
-      .stroke({ width: 1.5, color: 0x5b574f });
+    drawWaterfallBankLedges(g, wallY * TILE_SIZE);
   }
 
-  g.cacheAsTexture(true);
-  backLayer.addChild(g);
+  // GUARDRAIL #1: Flatten the entire static ground Graphics into ONE RenderTexture at resolution: 1
+  // (3136x2512 for 48x36 village — safely below Android/mobile WebGL's 4096x4096 texture limit).
+  const frame = new Rectangle(-32, -WORLD_TOP_BLEED_PX, worldW + 64, worldH + WORLD_TOP_BLEED_PX + 64);
+  const bakedBackTexture = renderer.generateTexture({
+    target: g,
+    resolution: 1,
+    antialias: true,
+    frame,
+  });
+  g.destroy(true);
 
-  // 6. Connected Retaining Stone Terrace Wall & Wooden Stairs along wallRow
-  const wallY = map.wallRow;
-  for (let tx = 0; tx < map.cols; tx++) {
-    const tile = tiles[wallY][tx];
-    if (tile.terrain === 'terrace_wall') {
-      const connW = tx > 0 && tiles[wallY][tx - 1].terrain === 'terrace_wall';
-      const connE = tx < map.cols - 1 && tiles[wallY][tx + 1].terrain === 'terrace_wall';
-      const tex = getConnectedTerraceWallTexture(registry, connE, connW, tx, wallY);
-      const s = new Sprite(tex);
-      s.anchor.set(0.5, 0.5);
-      s.scale.set(WORLD_SPRITE_SCALE);
-      // 96px (24 du) canvas extends +8px at bottom for the 3-5 du South shadow skirt -> +4px center offset
-      s.position.set(tx * TILE_SIZE + 32, wallY * TILE_SIZE + 36);
-      backLayer.addChild(s);
-    } else if (tile.terrain === 'terrace_stairs') {
-      const s = new Sprite(registry.terrace_stairs);
-      s.anchor.set(0.5, 0.5);
-      s.scale.set(WORLD_SPRITE_SCALE);
-      s.position.set(tx * TILE_SIZE + 32, wallY * TILE_SIZE + 32);
-      backLayer.addChild(s);
+  const bakedSprite = new Sprite(bakedBackTexture);
+  bakedSprite.position.set(frame.x, frame.y);
+  backLayer.addChild(bakedSprite);
+
+  // Wooden Stairs interrupting the retaining wall (Farm only)
+  if (map.hasTerrace && map.wallRow >= 0 && map.wallRow < map.rows) {
+    const wallY = map.wallRow;
+    for (let tx = 0; tx < map.cols; tx++) {
+      if (tiles[wallY][tx].terrain === 'terrace_stairs') {
+        const s = new Sprite(registry.terrace_stairs);
+        s.anchor.set(0.5, 0.5);
+        s.scale.set(WORLD_SPRITE_SCALE);
+        s.position.set(tx * TILE_SIZE + 32, wallY * TILE_SIZE + 32);
+        backLayer.addChild(s);
+      }
     }
   }
 
   // 7. Animated stream ripples & waterfall sit above stream water and beneath footbridge planks
   backLayer.addChild(waterAnimLayer);
 
-  // 8. Wooden Footbridge spanning stream at bridgeRow (2x HiDPI scaled to 0.5)
-  const bridge = new Sprite(registry.bridge);
-  bridge.anchor.set(0.5, 0.5);
-  bridge.scale.set(WORLD_SPRITE_SCALE);
-  bridge.position.set(2 * TILE_SIZE, landmarks.bridgeRow * TILE_SIZE + 32);
-  backLayer.addChild(bridge);
+  // 8. Wooden Footbridge spanning stream at map.bridgeRow (2x HiDPI scaled to 0.5)
+  if (map.bridgeRow >= 0 && bridgeCenterX > 0) {
+    const bridge = new Sprite(registry.bridge);
+    bridge.anchor.set(0.5, 0.5);
+    bridge.scale.set(WORLD_SPRITE_SCALE);
+    bridge.position.set(bridgeCenterX, map.bridgeRow * TILE_SIZE + 32);
+    backLayer.addChild(bridge);
+  }
+
+  return { bakedBackTexture };
 }
 
 /**
@@ -591,28 +1084,152 @@ export function syncDynamicGroundLayer(
     }
   }
 
-  // 2. Tilled Soil Beds (4-bit cardinal connected beds + wet-to-dry moisture bleed + grass skirts)
+  // 2. Tilled Soil Beds (uniform base + continuous world-space earthen wash + 4-bit connected organic wet moisture)
   const isTilled = (nx: number, ny: number) => inBounds(nx, ny) && tiles[ny][nx].soil !== 'none';
   const isWet = (nx: number, ny: number) => inBounds(nx, ny) && tiles[ny][nx].soil === 'wet';
+
+  const tilledList: Array<{ tx: number; ty: number; bedMask: CardinalMask; wet: boolean }> = [];
+  let minSoilTx = cols;
+  let maxSoilTx = -1;
+  let minSoilTy = rows;
+  let maxSoilTy = -1;
 
   for (let ty = 0; ty < rows; ty++) {
     for (let tx = 0; tx < cols; tx++) {
       const tile = tiles[ty][tx];
       if (tile.soil === 'none') continue;
+      const bedMask = computeCardinalMask(tx, ty, isTilled);
+      tilledList.push({ tx, ty, bedMask, wet: tile.soil === 'wet' });
+      if (tx < minSoilTx) minSoilTx = tx;
+      if (tx > maxSoilTx) maxSoilTx = tx;
+      if (ty < minSoilTy) minSoilTy = ty;
+      if (ty > maxSoilTy) maxSoilTy = ty;
+    }
+  }
 
-      const mask = computeCardinalMask(tx, ty, isTilled);
-      const tex = getConnectedSoilTexture(registry, tile.soil === 'wet', mask);
-      addTileSprite(tex, tx, ty);
+  if (tilledList.length > 0) {
+    // 2a. Uniform seam-free dry tilled soil base tiles across every tilled cell
+    for (const item of tilledList) {
+      addTileSprite(getConnectedSoilTexture(registry, false, item.bedMask), item.tx, item.ty);
+    }
 
-      // Soft moisture halo bleeding across shared seams whenever dry soil borders wet soil
-      if (tile.soil === 'dry') {
-        if (isWet(tx, ty - 1)) addTileSprite(registry.soil_wet_bleed.n, tx, ty, 0.92);
-        if (isWet(tx + 1, ty)) addTileSprite(registry.soil_wet_bleed.e, tx, ty, 0.92);
-        if (isWet(tx, ty + 1)) addTileSprite(registry.soil_wet_bleed.s, tx, ty, 0.92);
-        if (isWet(tx - 1, ty)) addTileSprite(registry.soil_wet_bleed.w, tx, ty, 0.92);
+    // 2b. Single world-space masked container clipping both continuous earthen wash and
+    //     4-bit connected organic wet overlays cleanly inside the rounded garden-bed contour
+    const soilOverlayClipped = new Container();
+    const soilBedMaskG = new Graphics();
+    const soilInset = du(0.75);
+    const soilCornerR = du(3.2);
+
+    for (const item of tilledList) {
+      const seed = hashSeed('soil_dry_ctm', item.bedMask, 0);
+      const { points } = buildConnectedTilePoints(
+        TILE_SIZE,
+        item.bedMask,
+        soilInset,
+        soilCornerR,
+        seed,
+        0.6
+      );
+      const ox = item.tx * TILE_SIZE;
+      const oy = item.ty * TILE_SIZE;
+      const worldPts = new Array<number>(points.length);
+      for (let i = 0; i < points.length; i += 2) {
+        worldPts[i] = points[i] + ox;
+        worldPts[i + 1] = points[i + 1] + oy;
+      }
+      soilBedMaskG.poly(worldPts, true).fill(0xffffff);
+    }
+    soilOverlayClipped.addChild(soilBedMaskG);
+    soilOverlayClipped.mask = soilBedMaskG;
+
+    // Continuous world-space mottled earthen wash locked to (wx, wy) across entire contiguous plot
+    const washX = minSoilTx * TILE_SIZE;
+    const washY = minSoilTy * TILE_SIZE;
+    const washW = (maxSoilTx - minSoilTx + 1) * TILE_SIZE;
+    const washH = (maxSoilTy - minSoilTy + 1) * TILE_SIZE;
+    const worldWash = new TilingSprite({
+      texture: registry.soil_surface_wash,
+      width: washW,
+      height: washH,
+    });
+    worldWash.position.set(washX, washY);
+    worldWash.tilePosition.set(-washX, -washY);
+    worldWash.alpha = 0.56;
+    soilOverlayClipped.addChild(worldWash);
+
+    // Subtle multi-tile world-space fbm2D loam/clay tonal modulation (zero per-tile stamps)
+    const fbmWashG = new Graphics();
+    const step = 44;
+    for (let wy = washY; wy <= washY + washH; wy += step) {
+      for (let wx = washX; wx <= washX + washW; wx += step) {
+        const n = fbm2D(wx * 0.0075, wy * 0.0075, 6131, 2);
+        const delta = n - 0.5;
+        if (Math.abs(delta) < 0.05) continue;
+        const col = delta > 0 ? 0xc89664 : 0x5c371d;
+        fbmWashG
+          .ellipse(wx, wy, 36, 28)
+          .fill({ color: col, alpha: Math.min(0.16, Math.abs(delta) * 0.42) });
+      }
+    }
+    soilOverlayClipped.addChild(fbmWashG);
+
+    // 2c. Connected organic watered soil (4-bit wetMask independent of tilled bedMask)
+    // Adjacent watered tiles fuse seamlessly; exposed edges cast organic contours + 2-4 du damp halos onto dry soil
+    for (const item of tilledList) {
+      if (!item.wet) continue;
+      const wetMask = computeCardinalMask(item.tx, item.ty, isWet);
+      const wetSprite = new Sprite(getConnectedWetSoilOverlay(registry, wetMask));
+      wetSprite.anchor.set(0.5, 0.5);
+      wetSprite.scale.set(WORLD_SPRITE_SCALE);
+      wetSprite.position.set((item.tx + 0.5) * TILE_SIZE, (item.ty + 0.5) * TILE_SIZE);
+      soilOverlayClipped.addChild(wetSprite);
+    }
+
+    // Re-affirm recessed North/West inner bed shadow lip above wet overlays so watered beds stay sunken
+    const lipReinforceG = new Graphics();
+    for (const item of tilledList) {
+      if (!item.wet) continue;
+      const ox = item.tx * TILE_SIZE;
+      const oy = item.ty * TILE_SIZE;
+      if (isEdgeExposed(item.bedMask, BIT_N)) {
+        lipReinforceG
+          .moveTo(ox + (isEdgeExposed(item.bedMask, BIT_W) ? soilInset + 6 : 0), oy + soilInset + 1.5)
+          .lineTo(
+            ox + TILE_SIZE - (isEdgeExposed(item.bedMask, BIT_E) ? soilInset + 6 : 0),
+            oy + soilInset + 1.5
+          )
+          .stroke({ width: 5.2, color: 0x22140c, alpha: 0.34, cap: 'round' });
+      }
+      if (isEdgeExposed(item.bedMask, BIT_W)) {
+        lipReinforceG
+          .moveTo(ox + soilInset + 1.5, oy + (isEdgeExposed(item.bedMask, BIT_N) ? soilInset + 6 : 0))
+          .lineTo(
+            ox + soilInset + 1.5,
+            oy + TILE_SIZE - (isEdgeExposed(item.bedMask, BIT_S) ? soilInset + 6 : 0)
+          )
+          .stroke({ width: 3.8, color: 0x22140c, alpha: 0.24, cap: 'round' });
+      }
+    }
+    soilOverlayClipped.addChild(lipReinforceG);
+
+    groundSurfaceLayer.addChild(soilOverlayClipped);
+
+    // 2d. Concave inner-corner grass fillets & exposed meadow transition skirts
+    for (const item of tilledList) {
+      const { tx, ty, bedMask, wet } = item;
+      const soilInnerMask = computeInnerCornerMask(tx, ty, bedMask, isTilled);
+      if (soilInnerMask !== 0) {
+        for (const [cornerBit, cornerDir] of innerCornerChecks) {
+          if (hasInnerCorner(soilInnerMask, cornerBit)) {
+            addTileSprite(
+              getConnectedSoilInnerCorner(registry, wet, cornerDir, tx, ty),
+              tx,
+              ty
+            );
+          }
+        }
       }
 
-      // Exposed-edge 4-variant grass transition skirts dissolving garden bed edges into meadow
       const edgeChecks: Array<[number, CardinalDir, number, number]> = [
         [BIT_N, 'n', tx, ty - 1],
         [BIT_E, 'e', tx + 1, ty],
@@ -620,7 +1237,7 @@ export function syncDynamicGroundLayer(
         [BIT_W, 'w', tx - 1, ty],
       ];
       for (const [bit, dir, nx, ny] of edgeChecks) {
-        if (isEdgeExposed(mask, bit) && isGrassTile(nx, ny) && !pathCoordSet.has(`${nx},${ny}`)) {
+        if (isEdgeExposed(bedMask, bit) && isGrassTile(nx, ny) && !pathCoordSet.has(`${nx},${ny}`)) {
           addTileSprite(getEdgeGrassSkirt(registry, dir, tx, ty, false), tx, ty, 0.72);
         }
       }

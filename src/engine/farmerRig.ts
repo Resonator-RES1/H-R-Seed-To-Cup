@@ -1,5 +1,5 @@
 import { Container, Sprite } from 'pixi.js';
-import { FARMER_BASELINE_SCALE } from './art/categories/characters';
+import { CharacterPartTextures, FARMER_BASELINE_SCALE } from './art/categories/characters';
 import { WORLD_SPRITE_SCALE, computeSortZIndex } from './coords';
 import { FacingDir, FarmerLocomotionState } from './simulation';
 import { SpriteRegistry } from './spriteRegistry';
@@ -13,6 +13,7 @@ const BODY_BOB_PX = 3.8 * S;
 const BODY_STRETCH_AMP = 0.042;
 const SECONDARY_LAG_RAD = 0.2;
 const HAT_SWAY_RAD = 0.068;
+const HAIR_SWAY_RAD = 0.052;
 const ARM_SWAY_SIDE_RAD = 0.42;
 const ARM_SWAY_FRONT_RAD = 0.22;
 const SHADOW_BASE_SX = ((16 * S) / 56) * WORLD_SPRITE_SCALE;
@@ -24,17 +25,24 @@ const SHADOW_CAST_OY = 4.6; // ~1.15 du South from top-left light
 const SHADOW_SHRINK_X_MAX = 0.11; // 11% horizontal shrink at step peak (within 8–12%)
 const SHADOW_SHRINK_Y_MAX = 0.045;
 
-// Base anchors in World Space relative to ground foot origin (0, 0)
+// Fixed socket anchors in World Space relative to ground foot origin (0, 0)
 const FOOT_HIP_FRONT_X = 6.4 * S;
 const FOOT_GROUND_Y = 0;
 const TORSO_BASE_Y = -9 * S;
+const PACK_BASE_Y = -9 * S;
 const HEAD_BASE_Y = -30.5 * S;
 const HAT_BASE_Y = -51.5 * S;
 const ARM_SHOULDER_FRONT_X = 15.5 * S;
 const ARM_SHOULDER_Y = -28 * S;
+// Staggered side-profile idle boot separation so far boot glimpses subtly behind near boot
+const SIDE_FAR_BOOT_IDLE_X = 3.6;
+const SIDE_FAR_BOOT_IDLE_Y = -1.2;
+const SIDE_NEAR_BOOT_IDLE_X = -1.2;
 
 /**
- * Multi-part procedural PixiJS v8 Farmer rig using pre-baked 2x HiDPI textures.
+ * Modular socket-based PixiJS v8 Farmer rig using pre-baked 2x HiDPI textures.
+ * Enforces direction-aware z-ordering across `down`, `side`, and `up` views for
+ * `backHair`, `pack`, `boots`, `arms`, `body/outfit`, `head`, `frontHair`, and `hat`.
  * Zero object/array/closure allocations occur inside update() during app.ticker.
  */
 export class FarmerRig {
@@ -43,9 +51,12 @@ export class FarmerRig {
   private readonly bodyGroup = new Container();
   private readonly footBack: Sprite;
   private readonly footFront: Sprite;
+  private readonly pack: Sprite;
+  private readonly backHair: Sprite;
   private readonly armBack: Sprite;
   private readonly torso: Sprite;
   private readonly head: Sprite;
+  private readonly frontHair: Sprite;
   private readonly hat: Sprite;
   private readonly armFront: Sprite;
   private readonly actionSprite: Sprite;
@@ -53,77 +64,129 @@ export class FarmerRig {
   private readonly shadowCore: Sprite;
   private readonly shadowCast: Sprite;
   private readonly registry: SpriteRegistry;
+  private readonly partSource: CharacterPartTextures;
+  private readonly blinkSeedOffset: number;
   private lastFacingKey: 'down' | 'up' | 'side' | '' = '';
+  private lastBlinking = false;
 
-  constructor(registry: SpriteRegistry, shadowCore: Sprite, shadowCast: Sprite) {
+  constructor(
+    registry: SpriteRegistry,
+    shadowCore: Sprite,
+    shadowCast: Sprite,
+    partSource?: CharacterPartTextures,
+    blinkSeedOffset = 0
+  ) {
     this.registry = registry;
+    this.partSource = partSource ?? registry;
+    this.blinkSeedOffset = blinkSeedOffset;
     this.shadowCore = shadowCore;
     this.shadowCast = shadowCast;
 
-    // Feet live directly inside root so planted stance stays pinned on the ground plane
-    this.footBack = new Sprite(registry.farmer_part_boot_front);
-    this.footFront = new Sprite(registry.farmer_part_boot_front);
+    const src = this.partSource;
+
+    // Boots live directly inside root so planted stance stays pinned on ground plane
+    this.footBack = new Sprite(src.farmer_part_boot_front);
+    this.footFront = new Sprite(src.farmer_part_boot_front);
     this.footBack.anchor.set(0.5, 16 / 18);
     this.footFront.anchor.set(0.5, 16 / 18);
     this.footBack.scale.set(WORLD_SPRITE_SCALE);
     this.footFront.scale.set(WORLD_SPRITE_SCALE);
 
-    // Body parts live inside bodyGroup for double-frequency bob + squash/stretch
-    this.armBack = new Sprite(registry.farmer_part_arm_front);
-    this.armFront = new Sprite(registry.farmer_part_arm_front);
+    // Modular sockets inside bodyGroup share double-frequency bob + volume-preserving squash/stretch
+    this.pack = new Sprite(src.farmer_part_pack_down);
+    this.pack.anchor.set(0.5, 34 / 38);
+    this.pack.scale.set(WORLD_SPRITE_SCALE);
+
+    this.backHair = new Sprite(src.farmer_part_back_hair_down);
+    this.backHair.anchor.set(0.5, 30 / 48);
+    this.backHair.scale.set(WORLD_SPRITE_SCALE);
+
+    this.armBack = new Sprite(src.farmer_part_arm_front);
+    this.armFront = new Sprite(src.farmer_part_arm_front);
     this.armBack.anchor.set(0.5, 6 / 26);
     this.armFront.anchor.set(0.5, 6 / 26);
     this.armBack.scale.set(WORLD_SPRITE_SCALE);
     this.armFront.scale.set(WORLD_SPRITE_SCALE);
 
-    this.torso = new Sprite(registry.farmer_part_torso_down);
+    this.torso = new Sprite(src.farmer_part_torso_down);
     this.torso.anchor.set(0.5, 34 / 38);
     this.torso.scale.set(WORLD_SPRITE_SCALE);
 
-    this.head = new Sprite(registry.farmer_part_head_down);
+    this.head = new Sprite(src.farmer_part_head_down);
     this.head.anchor.set(0.5, 30 / 34);
     this.head.scale.set(WORLD_SPRITE_SCALE);
 
-    this.hat = new Sprite(registry.farmer_part_hat_down);
+    this.frontHair = new Sprite(src.farmer_part_front_hair_down);
+    this.frontHair.anchor.set(0.5, 30 / 34);
+    this.frontHair.scale.set(WORLD_SPRITE_SCALE);
+
+    this.hat = new Sprite(src.farmer_part_hat_down);
     this.hat.anchor.set(0.5, 27 / 32);
     this.hat.scale.set(WORLD_SPRITE_SCALE);
 
-    // Fixed child order; depth swaps reuse existing children without allocating
-    this.bodyGroup.addChild(this.armBack, this.torso, this.head, this.hat, this.armFront);
+    // Pre-allocated children; direction swaps call setChildIndex with zero allocations
+    this.bodyGroup.addChild(
+      this.backHair,
+      this.pack,
+      this.armBack,
+      this.armFront,
+      this.torso,
+      this.head,
+      this.frontHair,
+      this.hat
+    );
 
-    // Extended tool swing sprite shown briefly during hoe/water actions
+    // Extended full-body tool swing sprite shown briefly during hoe/water actions
     this.actionSprite = new Sprite(registry.farmer_water);
     this.actionSprite.anchor.set(0.5, 1.0);
     this.actionSprite.scale.set(WORLD_SPRITE_SCALE);
     this.actionSprite.visible = false;
 
     this.root.addChild(this.footBack, this.footFront, this.bodyGroup, this.actionSprite);
-    this.applyFacingTextures('down');
+    this.applyFacingTextures('down', true);
   }
 
-  private applyFacingTextures(view: 'down' | 'up' | 'side'): void {
-    if (this.lastFacingKey === view) return;
-    this.lastFacingKey = view;
+  /**
+   * Re-binds all active socket & tool-pose texture references in place after an
+   * on-demand `rebakeCharacterAppearance(...)` call with zero container allocations.
+   */
+  public refreshTextures(): void {
+    const view = this.lastFacingKey || 'down';
+    this.applyFacingTextures(view, true);
+    this.actionSprite.texture = this.registry.farmer_water;
+  }
 
-    const reg = this.registry;
+  private applyFacingTextures(view: 'down' | 'up' | 'side', force = false): void {
+    if (!force && this.lastFacingKey === view) return;
+    this.lastFacingKey = view;
+    this.lastBlinking = false;
+
+    const reg = this.partSource;
     if (view === 'side') {
       this.footBack.texture = reg.farmer_part_boot_side;
       this.footFront.texture = reg.farmer_part_boot_side;
-      this.footBack.tint = 0xe8d8c8;
+      this.footBack.tint = 0xe2d4c8;
       this.footFront.tint = 0xffffff;
       this.armBack.texture = reg.farmer_part_arm_side;
       this.armFront.texture = reg.farmer_part_arm_side;
-      this.armBack.tint = 0xede2d4;
+      this.armBack.tint = 0xebe0d2;
       this.armFront.tint = 0xffffff;
+      this.pack.texture = reg.farmer_part_pack_side;
+      this.backHair.texture = reg.farmer_part_back_hair_side;
       this.torso.texture = reg.farmer_part_torso_side;
       this.head.texture = reg.farmer_part_head_side;
+      this.frontHair.texture = reg.farmer_part_front_hair_side;
       this.hat.texture = reg.farmer_part_hat_side;
-      // Depth order: back arm -> torso -> head -> hat -> front arm
-      this.bodyGroup.setChildIndex(this.armBack, 0);
-      this.bodyGroup.setChildIndex(this.torso, 1);
-      this.bodyGroup.setChildIndex(this.head, 2);
-      this.bodyGroup.setChildIndex(this.hat, 3);
-      this.bodyGroup.setChildIndex(this.armFront, 4);
+
+      // Side view Z-order: pack -> backHair -> farArm -> body/outfit -> head -> frontHair -> hat -> nearArm
+      this.bodyGroup.setChildIndex(this.pack, 0);
+      this.bodyGroup.setChildIndex(this.backHair, 1);
+      this.bodyGroup.setChildIndex(this.armBack, 2);
+      this.bodyGroup.setChildIndex(this.torso, 3);
+      this.bodyGroup.setChildIndex(this.head, 4);
+      this.bodyGroup.setChildIndex(this.frontHair, 5);
+      this.bodyGroup.setChildIndex(this.hat, 6);
+      this.bodyGroup.setChildIndex(this.armFront, 7);
       return;
     }
 
@@ -137,25 +200,41 @@ export class FarmerRig {
     this.armFront.tint = 0xffffff;
 
     if (view === 'up') {
+      this.pack.texture = reg.farmer_part_pack_up;
+      this.backHair.texture = reg.farmer_part_back_hair_up;
       this.torso.texture = reg.farmer_part_torso_up;
       this.head.texture = reg.farmer_part_head_up;
+      this.frontHair.texture = reg.farmer_part_front_hair_up;
       this.hat.texture = reg.farmer_part_hat_up;
-      // In up view, backpack/torso overlaps lower nape cleanly while hat crowns top
-      this.bodyGroup.setChildIndex(this.armBack, 0);
-      this.bodyGroup.setChildIndex(this.armFront, 1);
-      this.bodyGroup.setChildIndex(this.head, 2);
-      this.bodyGroup.setChildIndex(this.hat, 3);
-      this.bodyGroup.setChildIndex(this.torso, 4);
-    } else {
-      this.torso.texture = reg.farmer_part_torso_down;
-      this.head.texture = reg.farmer_part_head_down;
-      this.hat.texture = reg.farmer_part_hat_down;
+
+      // Up view Z-order: arms -> body/outfit -> head -> backHair -> pack -> frontHair -> hat
       this.bodyGroup.setChildIndex(this.armBack, 0);
       this.bodyGroup.setChildIndex(this.armFront, 1);
       this.bodyGroup.setChildIndex(this.torso, 2);
       this.bodyGroup.setChildIndex(this.head, 3);
-      this.bodyGroup.setChildIndex(this.hat, 4);
+      this.bodyGroup.setChildIndex(this.backHair, 4);
+      this.bodyGroup.setChildIndex(this.pack, 5);
+      this.bodyGroup.setChildIndex(this.frontHair, 6);
+      this.bodyGroup.setChildIndex(this.hat, 7);
+      return;
     }
+
+    // Down view Z-order: backHair -> pack -> arms -> body/outfit -> head -> frontHair -> hat
+    this.pack.texture = reg.farmer_part_pack_down;
+    this.backHair.texture = reg.farmer_part_back_hair_down;
+    this.torso.texture = reg.farmer_part_torso_down;
+    this.head.texture = reg.farmer_part_head_down;
+    this.frontHair.texture = reg.farmer_part_front_hair_down;
+    this.hat.texture = reg.farmer_part_hat_down;
+
+    this.bodyGroup.setChildIndex(this.backHair, 0);
+    this.bodyGroup.setChildIndex(this.pack, 1);
+    this.bodyGroup.setChildIndex(this.armBack, 2);
+    this.bodyGroup.setChildIndex(this.armFront, 3);
+    this.bodyGroup.setChildIndex(this.torso, 4);
+    this.bodyGroup.setChildIndex(this.head, 5);
+    this.bodyGroup.setChildIndex(this.frontHair, 6);
+    this.bodyGroup.setChildIndex(this.hat, 7);
   }
 
   /**
@@ -170,7 +249,9 @@ export class FarmerRig {
     extSquashX: number,
     extSquashY: number,
     toolAnimType: 'none' | 'water' | 'hoe' | 'harvest',
-    toolAnimActive: boolean
+    toolAnimActive: boolean,
+    charStepTime = 0,
+    steppedWalkPhase?: number
   ): void {
     const facing: FacingDir = loco.facing;
     const isSide = facing === 'left' || facing === 'right';
@@ -181,7 +262,7 @@ export class FarmerRig {
     this.root.zIndex = computeSortZIndex(y, 0);
 
     // Pin two-part directional ground shadow directly under feet (outside bobbing bodyGroup)
-    const walkPhase = loco.walkPhase;
+    const walkPhase = steppedWalkPhase !== undefined ? steppedWalkPhase : loco.walkPhase;
     const blend = loco.moveBlend;
     const bobNorm = Math.abs(Math.sin(walkPhase));
     const shrinkX = 1 - SHADOW_SHRINK_X_MAX * bobNorm * blend;
@@ -213,15 +294,30 @@ export class FarmerRig {
 
     this.applyFacingTextures(view);
 
+    // Subtle 12 FPS eye micro-blink (~140 ms every ~4.6s, deterministic per-character phase)
+    const blinkCycle = 4.6 + (this.blinkSeedOffset % 1.9);
+    const blinkMod = (charStepTime + this.blinkSeedOffset) % blinkCycle;
+    const isBlinking = view !== 'up' && blinkMod < 0.14;
+    if (isBlinking !== this.lastBlinking || this.head.texture === undefined) {
+      this.lastBlinking = isBlinking;
+      if (view === 'down') {
+        this.head.texture = isBlinking
+          ? this.partSource.farmer_part_head_blink_down
+          : this.partSource.farmer_part_head_down;
+      } else if (view === 'side') {
+        this.head.texture = isBlinking
+          ? this.partSource.farmer_part_head_blink_side
+          : this.partSource.farmer_part_head_side;
+      }
+    }
+
     // Asymmetric planted stride kinematics: feet 180 degrees out of phase
     const footPhaseL = walkPhase;
     const footPhaseR = walkPhase + Math.PI;
     const swingL = Math.sin(footPhaseL);
     const swingR = Math.sin(footPhaseR);
-    // Stance (sin <= 0): y = 0 flat on ground; Swing (sin > 0): lifted arc
     const liftL = swingL > 0 ? -swingL * FOOT_LIFT_PX * blend : 0;
     const liftR = swingR > 0 ? -swingR * FOOT_LIFT_PX * blend : 0;
-    // Travel offset (-cos advances forward while lifted in swing, sweeps backward flat in stance)
     const travelL = -Math.cos(footPhaseL) * blend;
     const travelR = -Math.cos(footPhaseR) * blend;
 
@@ -230,36 +326,58 @@ export class FarmerRig {
     this.footFront.scale.set(dirFlip * WORLD_SPRITE_SCALE, WORLD_SPRITE_SCALE);
 
     if (isSide) {
-      // Rear foot slightly offset in X & darker tint for clear profile read
-      this.footBack.position.set(dirFlip * (travelL * FOOT_STRIDE_X_PX - 1.2), FOOT_GROUND_Y + liftL);
-      this.footFront.position.set(dirFlip * (travelR * FOOT_STRIDE_X_PX + 1.2), FOOT_GROUND_Y + liftR);
+      // Staggered far/near profile boot positions so idle & walking never collapse into one flat block
+      const idleRest = 1 - blend;
+      this.footBack.position.set(
+        dirFlip * (travelL * FOOT_STRIDE_X_PX + SIDE_FAR_BOOT_IDLE_X * idleRest),
+        FOOT_GROUND_Y + liftL + SIDE_FAR_BOOT_IDLE_Y * idleRest
+      );
+      this.footFront.position.set(
+        dirFlip * (travelR * FOOT_STRIDE_X_PX + SIDE_NEAR_BOOT_IDLE_X * idleRest),
+        FOOT_GROUND_Y + liftR
+      );
     } else {
       const depthDir = facing === 'up' ? -1 : 1;
-      this.footBack.position.set(-FOOT_HIP_FRONT_X, FOOT_GROUND_Y + liftL + depthDir * travelL * FOOT_STRIDE_Y_PX);
-      this.footFront.position.set(FOOT_HIP_FRONT_X, FOOT_GROUND_Y + liftR + depthDir * travelR * FOOT_STRIDE_Y_PX);
+      this.footBack.position.set(
+        -FOOT_HIP_FRONT_X,
+        FOOT_GROUND_Y + liftL + depthDir * travelL * FOOT_STRIDE_Y_PX
+      );
+      this.footFront.position.set(
+        FOOT_HIP_FRONT_X,
+        FOOT_GROUND_Y + liftR + depthDir * travelR * FOOT_STRIDE_Y_PX
+      );
     }
 
-    // Double-frequency vertical body bob + volume-preserving squash/stretch
+    // Double-frequency vertical body bob + stepped 12 FPS idle breathing + squash/stretch
+    const idleBreath = Math.sin(charStepTime * 2.4 + this.blinkSeedOffset) * 0.015 * (1 - blend);
     const bodyBob = -bobNorm * BODY_BOB_PX * blend;
-    const stretchY = 1 + (bobNorm * 2 - 1) * BODY_STRETCH_AMP * blend;
+    const stretchY = 1 + (bobNorm * 2 - 1) * BODY_STRETCH_AMP * blend + idleBreath;
     const stretchX = 1 / stretchY;
     this.bodyGroup.position.set(0, bodyBob);
     this.bodyGroup.scale.set(dirFlip * stretchX * extSquashX, stretchY * extSquashY);
 
-    // Secondary follow-through delayed 0.2 radians behind walkPhase for hat & arms
+    // Secondary follow-through delayed 0.2 radians behind walkPhase for hat, backHair & arms
     const lagPhase = walkPhase - SECONDARY_LAG_RAD;
     const lagSin = Math.sin(lagPhase) * blend;
     const lagCos = Math.cos(lagPhase) * blend;
 
     this.torso.position.set(0, TORSO_BASE_Y);
+    this.pack.position.set(0, PACK_BASE_Y + Math.abs(lagSin) * 0.8);
+
+    const headRot = lagSin * 0.025;
     this.head.position.set(0, HEAD_BASE_Y);
-    this.head.rotation = lagSin * 0.025;
+    this.head.rotation = headRot;
+
+    this.frontHair.position.set(0, HEAD_BASE_Y);
+    this.frontHair.rotation = headRot;
+
+    this.backHair.position.set(0, HEAD_BASE_Y + Math.abs(lagSin) * 0.7);
+    this.backHair.rotation = lagSin * HAIR_SWAY_RAD;
 
     this.hat.position.set(0, HAT_BASE_Y + Math.abs(Math.sin(lagPhase)) * 1.1 * blend);
     this.hat.rotation = lagSin * HAT_SWAY_RAD;
 
     if (isSide) {
-      // Arms swing opposite the corresponding legs around shoulder pivot
       this.armBack.position.set(-1.2, ARM_SHOULDER_Y);
       this.armFront.position.set(-1.2, ARM_SHOULDER_Y);
       this.armBack.rotation = -lagCos * ARM_SWAY_SIDE_RAD;

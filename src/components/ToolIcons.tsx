@@ -439,11 +439,15 @@ export function HarvestSackIcon({ className = 'w-5 h-5' }: IconProps) {
   );
 }
 
-export function TitleBannerEmblem() {
+export function TitleBannerEmblem({ className }: { className?: string } = {}) {
   return (
     <svg
       viewBox="0 0 580 162"
-      className="h-auto w-full max-w-[520px] drop-shadow-[0_7px_0_rgba(43,27,23,0.48)]"
+      className={
+        className
+          ? `h-auto ${className}`
+          : 'h-auto w-full max-w-[520px] drop-shadow-[0_7px_0_rgba(43,27,23,0.48)]'
+      }
       fill="none"
       role="img"
       aria-label="Hearth and Roast: Seed-to-Cup"

@@ -587,11 +587,6 @@ function bakeConnectedFence(
 
   const railG = new Graphics();
 
-  // North vertical rail continuation (extends cleanly to y = 0)
-  if (connN) {
-    railG.rect(cx - 4.5, 0, 9, 38).fill(woodDark).stroke(tier1Stroke(2.0));
-    railG.rect(cx - 3, 0, 4, 34).fill(woodMid);
-  }
   // West horizontal double rails with wood-grain streaks & nails
   if (connW) {
     railG.rect(-1, 24, cx + 2, 7).fill(woodLight).stroke(tier1Stroke(2.0));
@@ -610,56 +605,93 @@ function bakeConnectedFence(
   }
   root.addChild(railG);
 
-  // Central sturdy cedar fence post with subtle lean/wear & tapered open bottom contour
-  const postLean = (variant - 1.5) * 0.6;
-  const postPts = organicRoundedRectPoints(cx - 8 + postLean, 16, 16, 48, 3.5, seed + 7, 0.45);
-  drawWashedShape(root, washLib, {
-    points: postPts,
-    fill: woodMid,
-    seed: seed + 13,
-    finish: 'rough',
-    washAlpha: 0.32,
-    highlightAlpha: 0.28,
-    shadowAlpha: 0.32,
-    contourWidth: STROKE_OUTER,
-    contourVariance: 0.18,
-    bottomTaperY: baseY,
-    bottomTaperBand: 7,
-    drawClippedDetails: (g) => {
-      g.rect(cx + 3 + postLean, 18, 4, 44).fill({ color: woodDark, alpha: 0.55 });
-      // Vertical bark/wood grain crack & nail fastener
-      const gx = cx - 2.5 + (rng() - 0.5) * 3;
-      g.moveTo(gx, 22).lineTo(gx + 0.6, 56).stroke(tier2Stroke(grainCol, 1.0));
-      g.circle(cx + postLean, 28, 1.2).fill(0x49311d);
-      g.circle(cx + postLean, 48, 1.2).fill(0x49311d);
-    },
-  });
+  // Central sturdy cedar fence post — when vertically connected (connN / connS), stitch shaft
+  // continuously across the 64px tile pitch (y = 0..72) with aligned shading & zero mid-shaft gap.
+  const postLean = connN || connS ? 0 : (variant - 1.5) * 0.6;
+  const shaftTop = connN ? -2 : 16;
+  const shaftBottom = connS ? h + 2 : baseY;
+  const shaftX = cx - 8 + postLean;
+  const shaftW = 16;
 
-  // Beveled cedar post cap with subtle chamfer wear & South vertical continuation
+  if (connN || connS) {
+    // Seamless vertical fence run shaft (dark espresso ink strictly along left/right flanks)
+    const shaftG = new Graphics();
+    shaftG.rect(shaftX, shaftTop, shaftW, shaftBottom - shaftTop).fill(woodMid);
+    // Top-left sunlit bevel & right shaded timber face aligned across tile joints
+    shaftG.rect(shaftX + 1.5, shaftTop, 4, shaftBottom - shaftTop).fill({ color: woodLight, alpha: 0.42 });
+    shaftG.rect(shaftX + shaftW - 5, shaftTop, 4, shaftBottom - shaftTop).fill({ color: woodDark, alpha: 0.56 });
+    // Continuous flanking outer ink edges (open top/bottom where connected so seams vanish!)
+    shaftG
+      .moveTo(shaftX, shaftTop)
+      .lineTo(shaftX, shaftBottom)
+      .moveTo(shaftX + shaftW, shaftTop)
+      .lineTo(shaftX + shaftW, shaftBottom)
+      .stroke(tier1Stroke(2.05));
+    if (!connS) {
+      // Closed bottom flank taper only on the southern terminator
+      shaftG
+        .moveTo(shaftX + 1, shaftBottom - 1)
+        .lineTo(shaftX + shaftW - 1, shaftBottom - 1)
+        .stroke({ width: 1.5, color: 0x2b1b17, alpha: 0.32 });
+    }
+    // Subtle continuous wood grain & horizontal rail collar joints at mid-tile post marks
+    const gx = cx - 2.2 + ((variant % 2) - 0.5) * 2;
+    shaftG.moveTo(gx, shaftTop + 4).lineTo(gx, shaftBottom - 6).stroke(tier2Stroke(grainCol, 0.9));
+    // Rail cross-peg collar mark at y = 28 & 48 reading as post node along continuous run
+    shaftG.roundRect(shaftX - 1, 25, shaftW + 2, 6, 1.5).fill(woodLight).stroke(tier2Stroke(grainCol, 1.1));
+    shaftG.roundRect(shaftX - 1, 45, shaftW + 2, 6, 1.5).fill(woodMid).stroke(tier2Stroke(grainCol, 1.1));
+    shaftG.circle(cx, 28, 1.2).fill(0x49311d);
+    shaftG.circle(cx, 48, 1.2).fill(0x49311d);
+    root.addChild(shaftG);
+  } else {
+    // Isolated standalone cedar post with organic lean & tapered open bottom contour
+    const postPts = organicRoundedRectPoints(shaftX, 16, shaftW, 48, 3.5, seed + 7, 0.45);
+    drawWashedShape(root, washLib, {
+      points: postPts,
+      fill: woodMid,
+      seed: seed + 13,
+      finish: 'rough',
+      washAlpha: 0.32,
+      highlightAlpha: 0.28,
+      shadowAlpha: 0.32,
+      contourWidth: STROKE_OUTER,
+      contourVariance: 0.18,
+      bottomTaperY: baseY,
+      bottomTaperBand: 7,
+      drawClippedDetails: (g) => {
+        g.rect(cx + 3 + postLean, 18, 4, 44).fill({ color: woodDark, alpha: 0.55 });
+        const gx = cx - 2.5 + (rng() - 0.5) * 3;
+        g.moveTo(gx, 22).lineTo(gx + 0.6, 56).stroke(tier2Stroke(grainCol, 1.0));
+        g.circle(cx + postLean, 28, 1.2).fill(0x49311d);
+        g.circle(cx + postLean, 48, 1.2).fill(0x49311d);
+      },
+    });
+  }
+
   const capG = new Graphics();
-  capG
-    .roundRect(cx - 9.5 + postLean, 11, 19, 11, 3.5)
-    .fill(shiftHex(0xe4c291, shift * 0.6, shift * 0.5, 0))
-    .stroke(tier1Stroke(2.1));
-  capG.moveTo(cx - 5 + postLean, 16.5).lineTo(cx + 5 + postLean, 16.5).stroke(tier2Stroke(0x9e7447, 1.05));
-  if (variant === 1 || variant === 3) {
-    // Subtle corner wear notch on post cap
-    const nx = variant === 1 ? cx - 7 : cx + 4;
-    capG.poly([nx, 11, nx + 2.2, 13.5, nx + 4.2, 11], true).fill(0x694524);
+  // Beveled cedar post cap rendered strictly on topmost open terminators (!connN)
+  // including the northern end of a vertical fence run (connS && !connN).
+  if (!connN) {
+    capG
+      .roundRect(cx - 9.5 + postLean, 11, 19, 11, 3.5)
+      .fill(shiftHex(0xe4c291, shift * 0.6, shift * 0.5, 0))
+      .stroke(tier1Stroke(2.1));
+    capG.moveTo(cx - 5 + postLean, 16.5).lineTo(cx + 5 + postLean, 16.5).stroke(tier2Stroke(0x9e7447, 1.05));
+    if (variant === 1 || variant === 3) {
+      const nx = variant === 1 ? cx - 7 : cx + 4;
+      capG.poly([nx, 11, nx + 2.2, 13.5, nx + 4.2, 11], true).fill(0x694524);
+    }
   }
 
-  if (connS) {
-    capG.rect(cx - 4.5, 48, 9, 25).fill(woodDark).stroke(tier1Stroke(2.0));
-    capG.rect(cx - 3, 49, 4, 24).fill(woodMid);
+  // Ground-nesting meadow grass sprigs breaking the post base seam (on bottom-most or isolated posts)
+  if (!connS) {
+    drawGroundNestingTufts(capG, cx + postLean, baseY, 22, seed + 83, {
+      collarAlpha: 0.3,
+      bladeCount: 2,
+      pebbleCount: 1,
+      bladeScale: 0.78,
+    });
   }
-
-  // Ground-nesting meadow grass sprigs breaking the post base seam
-  drawGroundNestingTufts(capG, cx + postLean, baseY, 22, seed + 83, {
-    collarAlpha: 0.3,
-    bladeCount: 2,
-    pebbleCount: 1,
-    bladeScale: 0.78,
-  });
   root.addChild(capG);
 
   return bakeCraftContainer(renderer, root, w, h);

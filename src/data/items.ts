@@ -1,5 +1,6 @@
 import {
   FarmUpgrades,
+  ProcessingMethod,
   RoastProfile,
   RoastQuality,
   RoastedStock,
@@ -32,6 +33,7 @@ export type ItemId =
   | 'geisha_roast_light'
   | 'geisha_roast_medium'
   | 'geisha_roast_dark'
+  | 'house_blend'
   | 'wood'
   | 'stone'
   | 'fiber'
@@ -76,6 +78,8 @@ export interface ItemDefinition {
 export interface ItemStackMeta {
   quality?: RoastQuality;
   evenlyDried?: boolean;
+  processMethod?: ProcessingMethod;
+  blendId?: string;
 }
 
 export interface ItemStack {
@@ -83,6 +87,8 @@ export interface ItemStack {
   qty: number;
   quality?: RoastQuality;
   evenlyDried?: boolean;
+  processMethod?: ProcessingMethod;
+  blendId?: string;
 }
 
 export type InventorySlot = ItemStack | null;
@@ -399,6 +405,22 @@ export const ITEM_REGISTRY: Record<ItemId, ItemDefinition> = {
     roastProfile: 'dark',
     varietal: 'geisha',
   },
+  house_blend: {
+    id: 'house_blend',
+    itemNo: '15b',
+    name: 'Highland House Blend',
+    shortName: 'House Blend',
+    subtitle: 'Signature Artisanal Blend',
+    category: 'coffee',
+    unit: 'kg',
+    maxStack: 99,
+    description:
+      'Balanced signature blend marrying bright highland acidity with caramelized sweetness.',
+    usageHint: 'Craft from any 2 kg Roasted Coffee · Sora’s favorite village delivery!',
+    sellValue: 54,
+    roastProfile: 'medium',
+    varietal: 'arabica',
+  },
   wood: {
     id: 'wood',
     itemNo: '16',
@@ -582,7 +604,16 @@ export const ROASTED_ITEM_IDS: readonly ItemId[] = [
   'geisha_roast_light',
   'geisha_roast_medium',
   'geisha_roast_dark',
+  'house_blend',
 ] as const;
+
+export function isRoastedCoffeeItem(itemId: ItemId | null | undefined): boolean {
+  return Boolean(itemId && ROASTED_ITEM_IDS.includes(itemId));
+}
+
+export function isValidProcessingMethod(val: unknown): val is ProcessingMethod {
+  return val === 'natural' || val === 'washed' || val === 'honey';
+}
 
 export function isItemId(val: unknown): val is ItemId {
   return typeof val === 'string' && Object.prototype.hasOwnProperty.call(ITEM_REGISTRY, val);
@@ -658,7 +689,11 @@ function sameStackMeta(a: ItemStackMeta | ItemStack, b?: ItemStackMeta): boolean
   const qb = normQuality(b?.quality);
   const ea = Boolean(a.evenlyDried);
   const eb = Boolean(b?.evenlyDried);
-  return qa === qb && ea === eb;
+  const pa = a.processMethod ?? '';
+  const pb = b?.processMethod ?? '';
+  const ba = a.blendId ?? '';
+  const bb = b?.blendId ?? '';
+  return qa === qb && ea === eb && pa === pb && ba === bb;
 }
 
 function matchesMetaFilter(slot: ItemStack, filter?: ItemStackMeta): boolean {
@@ -669,6 +704,12 @@ function matchesMetaFilter(slot: ItemStack, filter?: ItemStackMeta): boolean {
   if (filter.evenlyDried !== undefined && Boolean(slot.evenlyDried) !== Boolean(filter.evenlyDried)) {
     return false;
   }
+  if (filter.processMethod !== undefined && slot.processMethod !== filter.processMethod) {
+    return false;
+  }
+  if (filter.blendId !== undefined && slot.blendId !== filter.blendId) {
+    return false;
+  }
   return true;
 }
 
@@ -676,6 +717,12 @@ function buildStack(itemId: ItemId, qty: number, meta?: ItemStackMeta): ItemStac
   const stack: ItemStack = { itemId, qty };
   if (meta?.quality === 'specialty') stack.quality = 'specialty';
   if (meta?.evenlyDried) stack.evenlyDried = true;
+  if (meta?.processMethod && isValidProcessingMethod(meta.processMethod)) {
+    stack.processMethod = meta.processMethod;
+  }
+  if (meta?.blendId && meta.blendId.trim().length > 0) {
+    stack.blendId = meta.blendId.trim();
+  }
   return stack;
 }
 
@@ -855,7 +902,9 @@ export function sortItemSlots(
     if (slot && slot.qty > 0) {
       const q = normQuality(slot.quality);
       const ed = Boolean(slot.evenlyDried);
-      const key = `${slot.itemId}|${q}|${ed ? '1' : '0'}`;
+      const pm = slot.processMethod ?? '';
+      const bi = slot.blendId ?? '';
+      const key = `${slot.itemId}|${q}|${ed ? '1' : '0'}|${pm}|${bi}`;
       const existing = groups.get(key);
       if (existing) {
         existing.qty += slot.qty;
@@ -865,6 +914,8 @@ export function sortItemSlots(
           meta: {
             quality: q === 'specialty' ? 'specialty' : undefined,
             evenlyDried: ed ? true : undefined,
+            processMethod: slot.processMethod,
+            blendId: slot.blendId,
           },
           qty: slot.qty,
         });
@@ -970,7 +1021,12 @@ export function splitSlotStack(
   const takeQty = Math.floor(source.qty / 2);
   const remainQty = source.qty - takeQty;
   const next = slots.map((s) => (s ? { ...s } : null));
-  const meta: ItemStackMeta = { quality: source.quality, evenlyDried: source.evenlyDried };
+  const meta: ItemStackMeta = {
+    quality: source.quality,
+    evenlyDried: source.evenlyDried,
+    processMethod: source.processMethod,
+    blendId: source.blendId,
+  };
   next[sourceIndex] = buildStack(source.itemId, remainQty, meta);
   next[destIdx] = buildStack(source.itemId, takeQty, meta);
   return { slots: next, ok: true, splitSlotIndex: destIdx };
@@ -1056,6 +1112,8 @@ export function transferSlotItem(
   const meta: ItemStackMeta = {
     quality: source.quality,
     evenlyDried: source.evenlyDried,
+    processMethod: source.processMethod,
+    blendId: source.blendId,
   };
   const want = Math.max(1, Math.min(source.qty, requestedQty ?? source.qty));
   const addRes = addItemToSlots(toSlots, source.itemId, want, meta);

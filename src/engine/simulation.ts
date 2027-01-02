@@ -1,4 +1,10 @@
 import {
+  CharacterAppearance,
+  DEFAULT_CHARACTER_APPEARANCE,
+  cloneCharacterAppearance,
+  sanitizeCharacterAppearance,
+} from '../data/characterAppearance';
+import {
   CORE_TOOL_ITEM_IDS,
   CRAFTING_RECIPES,
   CoreToolKind,
@@ -19,11 +25,25 @@ import {
   getToolKindForItem,
   getVarietalForSeedItem,
   isPlaceableItem,
+  isRoastedCoffeeItem,
   isSeedItem,
   removeItemFromSlots,
   resizeSlots,
 } from '../data/items';
-import { ACTIVE_MAP, getTileFlags } from '../data/maps/hillsideFarm';
+import {
+  buildTilesFromWorldMap,
+  findBuildingAt,
+  findMailboxAt,
+  getWorldMap,
+  getWorldTileFlags,
+  isWorldMapId,
+} from '../data/maps/mapRegistry';
+import {
+  REGULAR_IDS,
+  RegularCoffeeMatchResult,
+  createInitialRegularsState,
+  evaluateRegularCoffeeMatch,
+} from '../data/regulars';
 import { tileCenterToWorld, worldToTile } from './coords';
 import { createStateRng, RngFn } from './prng';
 import {
@@ -50,11 +70,15 @@ import {
   MAX_ENERGY,
   MAX_WATER,
   PlacedObject,
+  REGULAR_DELIVERY_REPUTATION,
+  REGULAR_MAX_FRIENDSHIP,
   REPUTATION_GAIN_SPECIALTY,
   REPUTATION_GAIN_STANDARD,
   REPUTATION_MAX,
   REPUTATION_TIER_2_MIN,
   REPUTATION_TIER_3_MIN,
+  RegularId,
+  RegularProgressState,
   RoastProfile,
   RoastQuality,
   SEED_PACK_COST,
@@ -70,6 +94,7 @@ import {
   VARIETAL_CONFIG,
   VarietalId,
   WeatherType,
+  WorldMapId,
   createEmptyDryingRack,
   generateDailyOrders,
   getNextSeason,
@@ -80,8 +105,68 @@ export { tileCenterToWorld, worldToTile };
 
 export type Inventory = DerivedInventorySummary;
 
-export interface SimulationState {
+/** Domain 1: Machines — drying racks, storage chests & placed processing units. */
+export interface MachinesDomainState {
+  dryingRack: DryingRackState;
+  extraDryingRacks: Record<string, DryingRackState>;
+  chests: Record<string, InventorySlot[]>;
+  placedMachines: PlacedObject[];
+}
+
+/** Domain 2: Crops — active varietal selection & soil/growth lifecycle operating on canonical tiles. */
+export interface CropsDomainState {
+  activeSeedVarietal: VarietalId;
+}
+
+/** Domain 3: Environment — seasonal progression & deterministic weather state. */
+export interface EnvironmentDomainState {
+  season: SeasonType;
+  seasonDay: number;
+  weather: WeatherType;
+  tomorrowWeather: WeatherType;
+}
+
+/** Domain 4: Structures — map footprint, placed stone paths & farm upgrades. */
+export interface StructuresDomainState {
   mapId: string;
+  placedPaths: PlacedObject[];
+  upgrades: FarmUpgrades;
+}
+
+/** Domain 5: Characters — player stamina, watering can, loadout & plain-JSON modular appearance. */
+export interface CharactersDomainState {
+  energy: number;
+  maxEnergy: number;
+  waterLevel: number;
+  maxWaterLevel: number;
+  caffeinatedMinutesRemaining: number;
+  activeHotbarRow: number;
+  activeHotbarCol: number;
+  lockHotbarOnSort: boolean;
+  activeToolIndex: number;
+  appearance: CharacterAppearance;
+}
+
+export interface SimulationDomains {
+  machines: MachinesDomainState;
+  crops: CropsDomainState;
+  environment: EnvironmentDomainState;
+  structures: StructuresDomainState;
+  characters: CharactersDomainState;
+}
+
+export interface LocationState {
+  tiles: TileData[][];
+  placedObjects: PlacedObject[];
+}
+
+export type WorldLocationsMap = Record<WorldMapId, LocationState>;
+
+export interface SimulationState extends SimulationDomains {
+  mapId: string;
+  activeMapId: WorldMapId;
+  locations: WorldLocationsMap;
+  regularsState: Record<RegularId, RegularProgressState>;
   day: number;
   season: SeasonType;
   seasonDay: number;
@@ -115,6 +200,208 @@ export interface SimulationState {
   tiles: TileData[][];
 }
 
+export function createDefaultLocations(
+  farmTiles?: TileData[][],
+  farmPlacedObjects?: PlacedObject[]
+): WorldLocationsMap {
+  return {
+    hillside_farm: {
+      tiles: farmTiles ?? buildTilesFromWorldMap(getWorldMap('hillside_farm')),
+      placedObjects: farmPlacedObjects ?? [],
+    },
+    highland_town: {
+      tiles: buildTilesFromWorldMap(getWorldMap('highland_town')),
+      placedObjects: [],
+    },
+  };
+}
+
+export function sanitizeRegularsState(
+  raw?: Partial<Record<RegularId, Partial<RegularProgressState>>> | null
+): Record<RegularId, RegularProgressState> {
+  const base = createInitialRegularsState();
+  if (!raw || typeof raw !== 'object') return base;
+  for (const id of REGULAR_IDS) {
+    const entry = raw[id];
+    if (entry && typeof entry === 'object') {
+      base[id] = {
+        friendship:
+          typeof entry.friendship === 'number' && Number.isFinite(entry.friendship)
+            ? Math.max(0, Math.min(REGULAR_MAX_FRIENDSHIP, Math.floor(entry.friendship)))
+            : 0,
+        giftedToday: Boolean(entry.giftedToday),
+      };
+    }
+  }
+  return base;
+}
+
+/** Builds the five canonical domain blocks from a simulation state snapshot. */
+export function buildSimulationDomains(
+  state: Omit<
+    SimulationState,
+    keyof SimulationDomains | 'activeMapId' | 'locations' | 'regularsState'
+  > &
+    Partial<SimulationDomains> & {
+      activeMapId?: WorldMapId;
+      locations?: WorldLocationsMap;
+      regularsState?: Record<RegularId, RegularProgressState>;
+    }
+): SimulationDomains {
+  const farmPlaced =
+    state.locations?.hillside_farm?.placedObjects ?? state.placedObjects;
+  const placedMachines = farmPlaced.filter(
+    (o) => o.kind === 'extra_drying_rack' || o.kind === 'storage_chest'
+  );
+  const placedPaths = farmPlaced.filter((o) => o.kind === 'stone_path');
+  const appearance = state.characters?.appearance
+    ? sanitizeCharacterAppearance(state.characters.appearance)
+    : cloneCharacterAppearance(DEFAULT_CHARACTER_APPEARANCE);
+
+  return {
+    machines: {
+      dryingRack: state.dryingRack,
+      extraDryingRacks: state.extraDryingRacks,
+      chests: state.chests,
+      placedMachines,
+    },
+    crops: {
+      activeSeedVarietal: state.activeSeedVarietal,
+    },
+    environment: {
+      season: state.season,
+      seasonDay: state.seasonDay,
+      weather: state.weather,
+      tomorrowWeather: state.tomorrowWeather,
+    },
+    structures: {
+      mapId: state.activeMapId ?? (isWorldMapId(state.mapId) ? state.mapId : 'hillside_farm'),
+      placedPaths,
+      upgrades: state.inventory.upgrades,
+    },
+    characters: {
+      energy: state.energy,
+      maxEnergy: state.maxEnergy,
+      waterLevel: state.waterLevel,
+      maxWaterLevel: state.maxWaterLevel,
+      caffeinatedMinutesRemaining: state.caffeinatedMinutesRemaining,
+      activeHotbarRow: state.activeHotbarRow,
+      activeHotbarCol: state.activeHotbarCol,
+      lockHotbarOnSort: state.lockHotbarOnSort,
+      activeToolIndex: state.activeToolIndex,
+      appearance,
+    },
+  };
+}
+
+/** Synchronizes all five nested domain sub-objects & multi-location maps onto a SimulationState snapshot. */
+export function syncSimulationDomains(
+  state: Omit<
+    SimulationState,
+    keyof SimulationDomains | 'activeMapId' | 'locations' | 'regularsState'
+  > &
+    Partial<SimulationDomains> & {
+      activeMapId?: WorldMapId;
+      locations?: WorldLocationsMap;
+      regularsState?: Record<RegularId, RegularProgressState>;
+    }
+): SimulationState {
+  const activeMapId: WorldMapId = isWorldMapId(state.activeMapId)
+    ? state.activeMapId
+    : isWorldMapId(state.mapId)
+      ? state.mapId
+      : 'hillside_farm';
+
+  const baseLocations: WorldLocationsMap = state.locations
+    ? {
+        hillside_farm: state.locations.hillside_farm,
+        highland_town: state.locations.highland_town,
+      }
+    : createDefaultLocations(
+        activeMapId === 'hillside_farm' ? state.tiles : undefined,
+        activeMapId === 'hillside_farm' ? state.placedObjects : undefined
+      );
+
+  // Keep active location synced with top-level `tiles` and `placedObjects`
+  baseLocations[activeMapId] = {
+    tiles: state.tiles,
+    placedObjects: state.placedObjects,
+  };
+
+  const regularsState = sanitizeRegularsState(state.regularsState);
+  const domains = buildSimulationDomains({
+    ...state,
+    activeMapId,
+    locations: baseLocations,
+    regularsState,
+  });
+
+  return {
+    ...state,
+    mapId: activeMapId,
+    activeMapId,
+    locations: baseLocations,
+    regularsState,
+    ...domains,
+  };
+}
+
+/** Pure transition switching active location while preserving per-location tiles & placed objects. */
+export function setActiveMapState(
+  state: SimulationState,
+  targetMapId: WorldMapId
+): SimulationState {
+  const currentMapId = state.activeMapId ?? 'hillside_farm';
+  const nextLocations: WorldLocationsMap = {
+    hillside_farm: state.locations?.hillside_farm ?? {
+      tiles:
+        currentMapId === 'hillside_farm'
+          ? state.tiles
+          : buildTilesFromWorldMap(getWorldMap('hillside_farm')),
+      placedObjects: currentMapId === 'hillside_farm' ? state.placedObjects : [],
+    },
+    highland_town: state.locations?.highland_town ?? {
+      tiles:
+        currentMapId === 'highland_town'
+          ? state.tiles
+          : buildTilesFromWorldMap(getWorldMap('highland_town')),
+      placedObjects: currentMapId === 'highland_town' ? state.placedObjects : [],
+    },
+  };
+
+  // Persist current active map snapshot before switching
+  nextLocations[currentMapId] = {
+    tiles: state.tiles,
+    placedObjects: state.placedObjects,
+  };
+
+  const dest = nextLocations[targetMapId];
+  return syncSimulationDomains({
+    ...state,
+    mapId: targetMapId,
+    activeMapId: targetMapId,
+    locations: nextLocations,
+    tiles: dest.tiles,
+    placedObjects: dest.placedObjects,
+  });
+}
+
+/** Pure state update for modifying modular Farmer appearance inside the `characters` domain. */
+export function updateCharacterAppearanceState(
+  state: SimulationState,
+  patch: Partial<CharacterAppearance>
+): SimulationState {
+  const current = state.characters?.appearance ?? DEFAULT_CHARACTER_APPEARANCE;
+  const nextAppearance = sanitizeCharacterAppearance({ ...current, ...patch });
+  return syncSimulationDomains({
+    ...state,
+    characters: {
+      ...(state.characters ?? buildSimulationDomains(state).characters),
+      appearance: nextAppearance,
+    },
+  });
+}
+
 export type ActionFeedbackKind =
   | 'clear_boulder'
   | 'clear_weed'
@@ -135,6 +422,10 @@ export type ActionFeedbackKind =
   | 'brew_cup'
   | 'open_chest'
   | 'open_drying_rack'
+  | 'open_market'
+  | 'open_supply'
+  | 'open_dialogue'
+  | 'regular_delivery'
   | 'cabin_door'
   | 'prop_info'
   | 'error'
@@ -150,6 +441,10 @@ export interface ToolActionResult {
   openSleepModal?: boolean;
   openRoasterModal?: boolean;
   openCityModal?: boolean;
+  openMarketModal?: boolean;
+  openSupplyModal?: boolean;
+  openDialogueRegularId?: RegularId;
+  openDialogueSource?: 'npc' | 'mailbox' | 'window';
   openChestId?: string;
   openDryingRackId?: 'main' | string;
 }
@@ -291,11 +586,11 @@ export function cycleHotbarRowState(
   const nextVarietal = equipped ? getVarietalForSeedItem(equipped.itemId) : null;
   return {
     changed: nextRow !== state.activeHotbarRow,
-    nextState: {
+    nextState: syncSimulationDomains({
       ...state,
       activeHotbarRow: nextRow,
       activeSeedVarietal: nextVarietal ?? state.activeSeedVarietal,
-    },
+    }),
   };
 }
 
@@ -424,7 +719,6 @@ export function isTileWalkable(
 
 export function isWaterSource(tiles: TileData[][], tx: number, ty: number): boolean {
   if (!isInBounds(tx, ty, tiles)) return false;
-  if (getTileFlags(ACTIVE_MAP, tx, ty).waterRefill) return true;
   const t = tiles[ty][tx].terrain;
   return t === 'water' || t === 'waterfall';
 }
@@ -572,12 +866,12 @@ function withUpdatedSlots(
   extraPatch: Partial<SimulationState> = {}
 ): SimulationState {
   const nextUpgrades = extraPatch.inventory?.upgrades ?? state.inventory.upgrades;
-  return {
+  return syncSimulationDomains({
     ...state,
     ...extraPatch,
     backpackSlots: nextSlots,
     inventory: syncDerivedInventory(nextSlots, nextUpgrades),
-  };
+  });
 }
 
 // ── Phase 5 Dedicated Drying Rack Actions ────────────────────────────────────
@@ -733,6 +1027,9 @@ export function canPlaceObjectAt(
   if (!spec) return false;
   if (getSlotItemCount(state.backpackSlots, itemId) <= 0) return false;
 
+  if ((state.activeMapId ?? 'hillside_farm') !== 'hillside_farm') return false;
+  const activeMap = getWorldMap(state.activeMapId ?? 'hillside_farm');
+
   for (let dy = 0; dy < spec.height; dy++) {
     for (let dx = 0; dx < spec.width; dx++) {
       const cx = tx + dx;
@@ -740,7 +1037,7 @@ export function canPlaceObjectAt(
       if (!isInBounds(cx, cy, state.tiles)) return false;
 
       const tile = state.tiles[cy][cx];
-      const flags = getTileFlags(ACTIVE_MAP, cx, cy);
+      const flags = getWorldTileFlags(activeMap, cx, cy);
 
       if (flags.blocking || flags.waterRefill || flags.warpToCity) return false;
       if (
@@ -857,6 +1154,172 @@ export function craftRecipeState(
     ok: true,
     outputQty: recipe.outputQty,
     nextState: withUpdatedSlots(state, added.slots),
+  };
+}
+
+/**
+ * Crafts 2 kg of Highland House Blend (`house_blend`, `blendId: 'highland_house'`)
+ * by combining 2 kg of roasted coffee (preferring 2 distinct roasted varieties when available).
+ * Preserves `quality: 'specialty'` when every input bag is Specialty grade.
+ */
+export function craftHouseBlendState(state: SimulationState): {
+  nextState: SimulationState;
+  ok: boolean;
+  isSpecialty: boolean;
+  reason?: string;
+} {
+  const candidates: Array<{ idx: number; itemId: ItemId; specialty: boolean; qty: number }> = [];
+  for (let i = 0; i < state.backpackSlots.length; i++) {
+    const slot = state.backpackSlots[i];
+    if (slot && slot.qty > 0 && isRoastedCoffeeItem(slot.itemId) && slot.itemId !== 'house_blend') {
+      candidates.push({
+        idx: i,
+        itemId: slot.itemId,
+        specialty: slot.quality === 'specialty',
+        qty: slot.qty,
+      });
+    }
+  }
+
+  const totalRoasted = candidates.reduce((acc, c) => acc + c.qty, 0);
+  if (totalRoasted < 2) {
+    return {
+      nextState: state,
+      ok: false,
+      isSpecialty: false,
+      reason: 'Need 2 kg Roasted Coffee to blend',
+    };
+  }
+
+  // Prefer blending 2 distinct roasted stacks (e.g. Light + Medium or Arabica + Bourbon)
+  const picks: Array<{ idx: number; specialty: boolean }> = [];
+  if (candidates.length >= 2) {
+    picks.push({ idx: candidates[0].idx, specialty: candidates[0].specialty });
+    picks.push({ idx: candidates[1].idx, specialty: candidates[1].specialty });
+  } else {
+    picks.push({ idx: candidates[0].idx, specialty: candidates[0].specialty });
+    picks.push({ idx: candidates[0].idx, specialty: candidates[0].specialty });
+  }
+
+  const workingSlots = state.backpackSlots.map((s) => (s ? { ...s } : null));
+  for (const p of picks) {
+    const cur = workingSlots[p.idx];
+    if (!cur || cur.qty <= 0) {
+      return { nextState: state, ok: false, isSpecialty: false, reason: 'Insufficient roasted coffee' };
+    }
+    cur.qty -= 1;
+    if (cur.qty <= 0) workingSlots[p.idx] = null;
+  }
+
+  const allSpecialty = picks.every((p) => p.specialty);
+  const outMeta = {
+    blendId: 'highland_house',
+    ...(allSpecialty ? { quality: 'specialty' as const } : {}),
+  };
+
+  if (!canFitItemInSlots(workingSlots, 'house_blend', 2, outMeta)) {
+    return { nextState: state, ok: false, isSpecialty: false, reason: 'Backpack Full!' };
+  }
+
+  const added = addItemToSlots(workingSlots, 'house_blend', 2, outMeta);
+  return {
+    ok: true,
+    isSpecialty: allSpecialty,
+    nextState: withUpdatedSlots(state, added.slots),
+  };
+}
+
+/**
+ * Delivers 1 kg of a roasted coffee bag from `backpackSlots[slotIdx]` directly to a Highland Village
+ * Regular (in person or via their Doorstep Mailbox / Bakery window).
+ * Awards Coins (with Favorite / Processing Method / Specialty bonuses), +1 Friendship (0..5),
+ * and +1 Reputation — capped once per Regular per day.
+ */
+export function deliverCoffeeToRegularState(
+  state: SimulationState,
+  regularId: RegularId,
+  slotIdx: number
+): {
+  nextState: SimulationState;
+  ok: boolean;
+  coinsEarned: number;
+  friendshipBefore: number;
+  friendshipAfter: number;
+  reputationGained: number;
+  match?: RegularCoffeeMatchResult;
+  reason?: string;
+} {
+  const progress = state.regularsState?.[regularId] ?? { friendship: 0, giftedToday: false };
+  if (progress.giftedToday) {
+    return {
+      nextState: state,
+      ok: false,
+      coinsEarned: 0,
+      friendshipBefore: progress.friendship,
+      friendshipAfter: progress.friendship,
+      reputationGained: 0,
+      reason: 'Already delivered today',
+    };
+  }
+
+  const slot = state.backpackSlots[slotIdx];
+  if (!slot || slot.qty <= 0 || !isRoastedCoffeeItem(slot.itemId)) {
+    return {
+      nextState: state,
+      ok: false,
+      coinsEarned: 0,
+      friendshipBefore: progress.friendship,
+      friendshipAfter: progress.friendship,
+      reputationGained: 0,
+      reason: 'Select a 1 kg roasted coffee bag',
+    };
+  }
+
+  const match = evaluateRegularCoffeeMatch(regularId, slot);
+  if (!match.valid) {
+    return {
+      nextState: state,
+      ok: false,
+      coinsEarned: 0,
+      friendshipBefore: progress.friendship,
+      friendshipAfter: progress.friendship,
+      reputationGained: 0,
+      reason: 'Invalid coffee bag',
+    };
+  }
+
+  const nextSlots = state.backpackSlots.map((s) => (s ? { ...s } : null));
+  const target = nextSlots[slotIdx]!;
+  target.qty -= 1;
+  if (target.qty <= 0) {
+    nextSlots[slotIdx] = null;
+  }
+
+  const friendshipBefore = progress.friendship;
+  const friendshipAfter = Math.min(REGULAR_MAX_FRIENDSHIP, friendshipBefore + 1);
+  const nextReputation = Math.min(REPUTATION_MAX, state.reputation + REGULAR_DELIVERY_REPUTATION);
+  const reputationGained = nextReputation - state.reputation;
+
+  const nextRegularsState: Record<RegularId, RegularProgressState> = {
+    ...sanitizeRegularsState(state.regularsState),
+    [regularId]: {
+      friendship: friendshipAfter,
+      giftedToday: true,
+    },
+  };
+
+  return {
+    ok: true,
+    coinsEarned: match.payoutCoins,
+    friendshipBefore,
+    friendshipAfter,
+    reputationGained,
+    match,
+    nextState: withUpdatedSlots(state, nextSlots, {
+      coins: state.coins + match.payoutCoins,
+      reputation: nextReputation,
+      regularsState: nextRegularsState,
+    }),
   };
 }
 
@@ -995,15 +1458,137 @@ function tryInteractWorldLandmark(
     };
   }
 
-  const tileFlags = getTileFlags(ACTIVE_MAP, tx, ty);
-  if (tile.prop === 'signpost' || tileFlags.warpToCity) {
+  const activeMap = getWorldMap(state.activeMapId ?? 'hillside_farm');
+
+  // --- HIGHLAND VILLAGE EXTERIOR LANDMARKS ---
+  if (tile.prop === 'market_stall') {
+    return {
+      nextState: state,
+      changed: false,
+      kind: 'open_market',
+      tx,
+      ty,
+      openMarketModal: true,
+    };
+  }
+
+  if (tile.prop === 'farm_supply_stall') {
+    return {
+      nextState: state,
+      changed: false,
+      kind: 'open_supply',
+      tx,
+      ty,
+      openSupplyModal: true,
+    };
+  }
+
+  if (tile.prop === 'reserved_lot') {
     return {
       nextState: state,
       changed: false,
       kind: 'prop_info',
+      floatingText: 'For Lease · Artisan Roaster (Future Tasting Stall)',
       tx,
       ty,
-      openCityModal: true,
+    };
+  }
+
+  if (tile.prop === 'mailbox') {
+    const mb = findMailboxAt(activeMap, tx, ty);
+    if (mb) {
+      return {
+        nextState: state,
+        changed: false,
+        kind: 'open_dialogue',
+        tx,
+        ty,
+        openDialogueRegularId: mb.regularId,
+        openDialogueSource: 'mailbox',
+      };
+    }
+  }
+
+  if (tile.prop === 'bakery_window' || tile.prop === 'bakery') {
+    return {
+      nextState: state,
+      changed: false,
+      kind: 'open_dialogue',
+      tx,
+      ty,
+      openDialogueRegularId: 'maren',
+      openDialogueSource: 'window',
+    };
+  }
+
+  if (tile.prop === 'supply_shop') {
+    return {
+      nextState: state,
+      changed: false,
+      kind: 'open_dialogue',
+      tx,
+      ty,
+      openDialogueRegularId: 'tamsin',
+      openDialogueSource: 'window',
+    };
+  }
+
+  if (tile.prop === 'cottage_sage' || tile.prop === 'cottage_ochre') {
+    const building = findBuildingAt(activeMap, tx, ty);
+    if (building?.regularId) {
+      return {
+        nextState: state,
+        changed: false,
+        kind: 'open_dialogue',
+        tx,
+        ty,
+        openDialogueRegularId: building.regularId,
+        openDialogueSource: 'mailbox',
+      };
+    }
+  }
+
+  if (tile.prop === 'village_signpost') {
+    return {
+      nextState: state,
+      changed: false,
+      kind: 'prop_info',
+      floatingText: '← West Trail leads back to Hillside Farm',
+      tx,
+      ty,
+    };
+  }
+
+  if (tile.prop === 'spyglass') {
+    return {
+      nextState: state,
+      changed: false,
+      kind: 'prop_info',
+      floatingText: 'A panoramic breeze over the highland coffee ridge!',
+      tx,
+      ty,
+    };
+  }
+
+  if (tile.prop === 'fountain') {
+    return {
+      nextState: state,
+      changed: false,
+      kind: 'prop_info',
+      floatingText: 'Fresh mountain spring water sparkles in Market Square',
+      tx,
+      ty,
+    };
+  }
+
+  if (tile.prop === 'signpost') {
+    return {
+      nextState: state,
+      changed: false,
+      kind: 'prop_info',
+      floatingText: 'East Trail → Highland Village (Walk East along the road)',
+      tx,
+      ty,
     };
   }
 
@@ -1019,7 +1604,8 @@ function executeCoreToolKindAt(
   facing: FacingDir
 ): ToolActionResult {
   const tile = state.tiles[ty][tx];
-  const tileFlags = getTileFlags(ACTIVE_MAP, tx, ty);
+  const activeMap = getWorldMap(state.activeMapId ?? 'hillside_farm');
+  const tileFlags = getWorldTileFlags(activeMap, tx, ty);
   const placedObj = findPlacedObjectAt(state.placedObjects, tx, ty);
 
   // Watering can refill at stream costs 0 energy
@@ -1027,10 +1613,10 @@ function executeCoreToolKindAt(
     toolKind === 'watering_can' &&
     (isWaterSource(state.tiles, tx, ty) || tile.terrain === 'bridge')
   ) {
-    const nextState: SimulationState = {
+    const nextState: SimulationState = syncSimulationDomains({
       ...state,
       waterLevel: state.maxWaterLevel,
-    };
+    });
     return {
       nextState,
       changed: state.waterLevel < state.maxWaterLevel,
@@ -1090,11 +1676,11 @@ function executeCoreToolKindAt(
       const initialSoil = state.weather === 'rainy' ? ('wet' as const) : ('dry' as const);
       const tiles = cloneTilesWithUpdate(state.tiles, tx, ty, { soil: initialSoil });
       return {
-        nextState: {
+        nextState: syncSimulationDomains({
           ...state,
           energy: Math.max(0, state.energy - energyCost),
           tiles,
-        },
+        }),
         changed: true,
         kind: 'till',
         floatingText: initialSoil === 'wet' ? 'Tilled (Rain-Wet!)' : 'Soil Tilled',
@@ -1107,7 +1693,7 @@ function executeCoreToolKindAt(
       if (tile.soil === 'none') {
         if (isAdjacentToWater(state.tiles, tx, ty) && state.waterLevel < state.maxWaterLevel) {
           return {
-            nextState: { ...state, waterLevel: state.maxWaterLevel },
+            nextState: syncSimulationDomains({ ...state, waterLevel: state.maxWaterLevel }),
             changed: true,
             kind: 'refill',
             floatingText: 'Water Refilled 100%',
@@ -1147,12 +1733,12 @@ function executeCoreToolKindAt(
       const waterSpent = actualTargets.length * 10;
 
       return {
-        nextState: {
+        nextState: syncSimulationDomains({
           ...state,
           energy: Math.max(0, state.energy - energyCost),
           waterLevel: Math.max(0, state.waterLevel - waterSpent),
           tiles,
-        },
+        }),
         changed: true,
         kind: 'water',
         floatingText:
@@ -1563,7 +2149,7 @@ export function buyUpgradeState(
 
   return {
     ok: true,
-    nextState: {
+    nextState: syncSimulationDomains({
       ...state,
       coins: state.coins - cost,
       backpackCapacity: nextCapacity,
@@ -1571,7 +2157,7 @@ export function buyUpgradeState(
       maxWaterLevel: nextMaxWater,
       waterLevel: key === 'copperWateringCan' ? nextMaxWater : state.waterLevel,
       inventory: syncDerivedInventory(nextSlots, nextUpgrades),
-    },
+    }),
   };
 }
 
@@ -1609,33 +2195,41 @@ function advanceSingleDryingRack(
   };
 }
 
-export function advanceDayState(
-  state: SimulationState,
+/** Domain Processor (Environment): Advances season calendar & deterministic weather forecast. */
+export function advanceEnvironmentDay(
+  env: EnvironmentDomainState,
+  mapId: string,
+  nextDay: number,
   rng?: RngFn
-): {
-  nextState: SimulationState;
-  grownCount: number;
-  curedBeansKg: number;
-  dryingPausedByRain: boolean;
-  nextWeather: WeatherType;
-  seasonChanged: boolean;
-  nextSeason: SeasonType;
-} {
-  const nextDay = state.day + 1;
-  const seasonChanged = state.seasonDay >= DAYS_PER_SEASON;
-  const nextSeason: SeasonType = seasonChanged ? getNextSeason(state.season) : state.season;
-  const nextSeasonDay = seasonChanged ? 1 : state.seasonDay + 1;
-
-  // Forecast for the day AFTER nextDay uses that day's season
+): { nextEnvironment: EnvironmentDomainState; seasonChanged: boolean } {
+  const seasonChanged = env.seasonDay >= DAYS_PER_SEASON;
+  const nextSeason: SeasonType = seasonChanged ? getNextSeason(env.season) : env.season;
+  const nextSeasonDay = seasonChanged ? 1 : env.seasonDay + 1;
   const forecastSeason: SeasonType =
     nextSeasonDay >= DAYS_PER_SEASON ? getNextSeason(nextSeason) : nextSeason;
 
-  const weatherRng = rng ?? createStateRng(state.mapId, nextDay, forecastSeason, 'weather');
-  const nextWeather = state.tomorrowWeather;
+  const weatherRng = rng ?? createStateRng(mapId, nextDay, forecastSeason, 'weather');
+  const nextWeather = env.tomorrowWeather;
   const nextTomorrowWeather = rollWeatherForSeason(forecastSeason, weatherRng);
 
+  return {
+    seasonChanged,
+    nextEnvironment: {
+      season: nextSeason,
+      seasonDay: nextSeasonDay,
+      weather: nextWeather,
+      tomorrowWeather: nextTomorrowWeather,
+    },
+  };
+}
+
+/** Domain Processor (Crops): Advances watered crop stages & resets morning soil moisture on canonical tiles. */
+export function advanceCropsDay(
+  tiles: TileData[][],
+  nextWeather: WeatherType
+): { nextTiles: TileData[][]; grownCount: number } {
   let grownCount = 0;
-  const nextTiles = state.tiles.map((row) =>
+  const nextTiles = tiles.map((row) =>
     row.map((tile) => {
       if (tile.soil === 'none') return tile;
 
@@ -1666,52 +2260,168 @@ export function advanceDayState(
     })
   );
 
-  const covered = state.inventory.upgrades.coveredDryingShed;
+  return { nextTiles, grownCount };
+}
+
+/** Domain Processor (Machines): Advances curing progress across main & placed drying racks. */
+export function advanceMachinesDay(
+  machines: MachinesDomainState,
+  todaySeason: SeasonType,
+  todayWeather: WeatherType,
+  coveredDryingShed: boolean
+): {
+  nextMachines: MachinesDomainState;
+  curedBeansKg: number;
+  dryingPausedByRain: boolean;
+} {
   const mainRackRes = advanceSingleDryingRack(
-    state.dryingRack,
-    state.season,
-    state.weather,
-    covered
+    machines.dryingRack,
+    todaySeason,
+    todayWeather,
+    coveredDryingShed
   );
   let curedBeansKg = mainRackRes.curedKg;
   let dryingPausedByRain = mainRackRes.pausedByRain;
 
   const nextExtraRacks: Record<string, DryingRackState> = {};
-  for (const [id, rack] of Object.entries(state.extraDryingRacks)) {
-    const rRes = advanceSingleDryingRack(rack, state.season, state.weather, covered);
+  for (const [id, rack] of Object.entries(machines.extraDryingRacks)) {
+    const rRes = advanceSingleDryingRack(rack, todaySeason, todayWeather, coveredDryingShed);
     nextExtraRacks[id] = rRes.nextRack;
     curedBeansKg += rRes.curedKg;
     if (rRes.pausedByRain) dryingPausedByRain = true;
   }
 
-  const nextMaxWater = state.inventory.upgrades.copperWateringCan
-    ? COPPER_MAX_WATER
-    : MAX_WATER;
+  return {
+    curedBeansKg,
+    dryingPausedByRain,
+    nextMachines: {
+      ...machines,
+      dryingRack: mainRackRes.nextRack,
+      extraDryingRacks: nextExtraRacks,
+    },
+  };
+}
+
+/** Domain Processor (Characters): Restores morning stamina & syncs watering capacity while preserving appearance. */
+export function recoverCharacterDay(
+  characters: CharactersDomainState,
+  upgrades: FarmUpgrades
+): CharactersDomainState {
+  const nextMaxWater = upgrades.copperWateringCan ? COPPER_MAX_WATER : MAX_WATER;
+  return {
+    ...characters,
+    energy: MAX_ENERGY,
+    maxEnergy: MAX_ENERGY,
+    maxWaterLevel: nextMaxWater,
+    caffeinatedMinutesRemaining: 0,
+    appearance: sanitizeCharacterAppearance(characters.appearance),
+  };
+}
+
+export function advanceDayState(
+  state: SimulationState,
+  rng?: RngFn
+): {
+  nextState: SimulationState;
+  grownCount: number;
+  curedBeansKg: number;
+  dryingPausedByRain: boolean;
+  nextWeather: WeatherType;
+  seasonChanged: boolean;
+  nextSeason: SeasonType;
+} {
+  const nextDay = state.day + 1;
+  const currentDomains = buildSimulationDomains(state);
+
+  const { nextEnvironment, seasonChanged } = advanceEnvironmentDay(
+    currentDomains.environment,
+    'hillside_farm',
+    nextDay,
+    rng
+  );
+
+  // Always advance crops on the canonical Hillside Farm map regardless of current location
+  const activeMapId = state.activeMapId ?? 'hillside_farm';
+  const farmTilesSource =
+    activeMapId === 'hillside_farm'
+      ? state.tiles
+      : state.locations?.hillside_farm?.tiles ??
+        buildTilesFromWorldMap(getWorldMap('hillside_farm'));
+  const farmPlacedSource =
+    activeMapId === 'hillside_farm'
+      ? state.placedObjects
+      : state.locations?.hillside_farm?.placedObjects ?? [];
+  const townLocation =
+    activeMapId === 'highland_town'
+      ? { tiles: state.tiles, placedObjects: state.placedObjects }
+      : state.locations?.highland_town ?? {
+          tiles: buildTilesFromWorldMap(getWorldMap('highland_town')),
+          placedObjects: [],
+        };
+
+  const { nextTiles: nextFarmTiles, grownCount } = advanceCropsDay(
+    farmTilesSource,
+    nextEnvironment.weather
+  );
+  const { nextMachines, curedBeansKg, dryingPausedByRain } = advanceMachinesDay(
+    currentDomains.machines,
+    currentDomains.environment.season,
+    currentDomains.environment.weather,
+    state.inventory.upgrades.coveredDryingShed
+  );
+  const nextCharacters = recoverCharacterDay(currentDomains.characters, state.inventory.upgrades);
+
+  // Reset daily gift flag for all five Highland Village Regulars while preserving Friendship hearts
+  const prevRegulars = sanitizeRegularsState(state.regularsState);
+  const nextRegularsState = createInitialRegularsState();
+  for (const id of REGULAR_IDS) {
+    nextRegularsState[id] = {
+      friendship: prevRegulars[id].friendship,
+      giftedToday: false,
+    };
+  }
+
+  // Guardrail #3: Day rollover / pass-out always wakes the player back on Hillside Farm
+  const nextLocations: WorldLocationsMap = {
+    hillside_farm: {
+      tiles: nextFarmTiles,
+      placedObjects: farmPlacedSource,
+    },
+    highland_town: townLocation,
+  };
 
   return {
     grownCount,
     curedBeansKg,
     dryingPausedByRain,
-    nextWeather,
+    nextWeather: nextEnvironment.weather,
     seasonChanged,
-    nextSeason,
-    nextState: {
+    nextSeason: nextEnvironment.season,
+    nextState: syncSimulationDomains({
       ...state,
+      mapId: 'hillside_farm',
+      activeMapId: 'hillside_farm',
+      locations: nextLocations,
+      regularsState: nextRegularsState,
       day: nextDay,
-      season: nextSeason,
-      seasonDay: nextSeasonDay,
+      season: nextEnvironment.season,
+      seasonDay: nextEnvironment.seasonDay,
       timeMinutes: START_TIME_MINUTES,
-      weather: nextWeather,
-      tomorrowWeather: nextTomorrowWeather,
-      energy: MAX_ENERGY,
-      maxEnergy: MAX_ENERGY,
-      maxWaterLevel: nextMaxWater,
-      dryingRack: mainRackRes.nextRack,
-      extraDryingRacks: nextExtraRacks,
-      caffeinatedMinutesRemaining: 0,
+      weather: nextEnvironment.weather,
+      tomorrowWeather: nextEnvironment.tomorrowWeather,
+      energy: nextCharacters.energy,
+      maxEnergy: nextCharacters.maxEnergy,
+      maxWaterLevel: nextCharacters.maxWaterLevel,
+      dryingRack: nextMachines.dryingRack,
+      extraDryingRacks: nextMachines.extraDryingRacks,
+      caffeinatedMinutesRemaining: nextCharacters.caffeinatedMinutesRemaining,
       orders: generateDailyOrders(nextDay, state.reputation),
-      tiles: nextTiles,
-    },
+      tiles: nextFarmTiles,
+      placedObjects: farmPlacedSource,
+      machines: nextMachines,
+      environment: nextEnvironment,
+      characters: nextCharacters,
+    }),
   };
 }
 

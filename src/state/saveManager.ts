@@ -1,16 +1,31 @@
+import { sanitizeCharacterAppearance } from '../data/characterAppearance';
 import {
   InventorySlot,
   createEmptySlots,
   ensureCoreToolsInSlots,
   isItemId,
+  isValidProcessingMethod,
   resizeSlots,
 } from '../data/items';
-import { ACTIVE_MAP } from '../data/maps/hillsideFarm';
 import {
+  buildTilesFromWorldMap,
+  getWorldMap,
+  normalizeWorldMapId,
+} from '../data/maps/mapRegistry';
+import {
+  CharactersDomainState,
+  CropsDomainState,
+  EnvironmentDomainState,
+  MachinesDomainState,
   SimulationState,
+  StructuresDomainState,
+  WorldLocationsMap,
+  buildSimulationDomains,
   formatClock,
   getHotbarRowCount,
+  sanitizeRegularsState,
   syncDerivedInventory,
+  syncSimulationDomains,
 } from '../engine/simulation';
 import {
   BACKPACK_BASE_CAPACITY,
@@ -27,12 +42,15 @@ import {
   MAX_WATER,
   PlacedObject,
   REPUTATION_MAX,
+  RegularId,
+  RegularProgressState,
   STARTING_COINS,
   START_TIME_MINUTES,
   SeasonType,
   TileData,
   VarietalId,
   WeatherType,
+  WorldMapId,
   createEmptyDryingRack,
   formatSeasonName,
   generateDailyOrders,
@@ -41,48 +59,85 @@ import {
 } from '../engine/worldConfig';
 
 export const SAVE_STORAGE_KEY = 'hearth_roast_save_v1';
-export const SAVE_SCHEMA_VERSION = 2;
+export const SAVE_SCHEMA_VERSION = 4;
 
 export interface SaveMeta {
   day: number;
   season?: SeasonType;
   seasonDay?: number;
   timeMinutes: number;
+  activeMapId?: WorldMapId;
   mode: 'auto' | 'manual';
   savedAtIso: string;
 }
 
+/** Schema v4: Plain-JSON multi-location, domain-grouped save payload with village regulars. */
 export interface SerializedFarmSave {
   schemaVersion: number;
   meta: SaveMeta;
-  mapId: string;
+  activeMapId: WorldMapId;
+  locations: WorldLocationsMap;
+  regularsState: Record<RegularId, RegularProgressState>;
   day: number;
-  season?: SeasonType;
-  seasonDay?: number;
   timeMinutes: number;
-  weather: WeatherType;
-  tomorrowWeather: WeatherType;
-  reputation?: number;
-  energy: number;
+  reputation: number;
   coins: number;
   backpackCapacity: number;
   backpackSlots: InventorySlot[];
-  upgrades: FarmUpgrades;
+  orders: CafeOrder[];
+  /** Canonical Hillside Farm tiles mirror preserved for backwards inspection compatibility */
+  tiles: TileData[][];
+  machines: MachinesDomainState;
+  crops: CropsDomainState;
+  environment: EnvironmentDomainState;
+  structures: StructuresDomainState;
+  characters: CharactersDomainState;
+  soundVolume?: number;
+  muted?: boolean;
+}
+
+/** Legacy v1 / v2 / v3 save shapes accepted for explicit lossless migration into v4. */
+interface LegacyOrV4SaveShape {
+  schemaVersion?: number;
+  version?: number;
+  meta?: Partial<SaveMeta>;
+  mapId?: string;
+  activeMapId?: string;
+  locations?: Partial<Record<WorldMapId, { tiles?: TileData[][]; placedObjects?: PlacedObject[] }>>;
+  regularsState?: Partial<Record<RegularId, Partial<RegularProgressState>>>;
+  day?: number;
+  season?: SeasonType;
+  seasonDay?: number;
+  timeMinutes?: number;
+  weather?: WeatherType;
+  tomorrowWeather?: WeatherType;
+  reputation?: number;
+  energy?: number;
+  coins?: number;
+  backpackCapacity?: number;
+  backpackSlots?: InventorySlot[];
+  upgrades?: Partial<FarmUpgrades>;
   activeHotbarRow?: number;
   activeHotbarCol?: number;
   lockHotbarOnSort?: boolean;
-  activeToolIndex: number;
-  activeSeedVarietal: VarietalId;
-  waterLevel: number;
-  dryingRack: DryingRackState;
-  extraDryingRacks: Record<string, DryingRackState>;
-  placedObjects: PlacedObject[];
-  chests: Record<string, InventorySlot[]>;
-  caffeinatedMinutesRemaining: number;
-  orders: CafeOrder[];
-  tiles: TileData[][];
+  activeToolIndex?: number;
+  activeSeedVarietal?: VarietalId;
+  waterLevel?: number;
+  dryingRack?: DryingRackState;
+  extraDryingRacks?: Record<string, DryingRackState>;
+  placedObjects?: PlacedObject[];
+  chests?: Record<string, InventorySlot[]>;
+  caffeinatedMinutesRemaining?: number;
+  orders?: CafeOrder[];
+  tiles?: TileData[][];
   soundVolume?: number;
   muted?: boolean;
+  // v3/v4 nested domain objects
+  machines?: Partial<MachinesDomainState>;
+  crops?: Partial<CropsDomainState>;
+  environment?: Partial<EnvironmentDomainState>;
+  structures?: Partial<StructuresDomainState>;
+  characters?: Partial<CharactersDomainState>;
 }
 
 export interface LoadedFarmBundle {
@@ -104,6 +159,16 @@ function isValidVarietal(v: unknown): v is VarietalId {
   return v === 'arabica' || v === 'bourbon' || v === 'geisha';
 }
 
+function isValidGridForMap(tiles: unknown, mapId: WorldMapId): tiles is TileData[][] {
+  const map = getWorldMap(mapId);
+  return (
+    Array.isArray(tiles) &&
+    tiles.length === map.rows &&
+    Array.isArray(tiles[0]) &&
+    tiles[0].length === map.cols
+  );
+}
+
 function sanitizeSlots(raw: unknown, capacity: number): InventorySlot[] {
   if (!Array.isArray(raw)) return createEmptySlots(capacity);
   const cleaned: InventorySlot[] = raw.slice(0, capacity).map((entry) => {
@@ -119,6 +184,8 @@ function sanitizeSlots(raw: unknown, capacity: number): InventorySlot[] {
         qty: number;
         quality?: unknown;
         evenlyDried?: unknown;
+        processMethod?: unknown;
+        blendId?: unknown;
       };
       const slot: NonNullable<InventorySlot> = {
         itemId: e.itemId,
@@ -126,6 +193,10 @@ function sanitizeSlots(raw: unknown, capacity: number): InventorySlot[] {
       };
       if (e.quality === 'specialty') slot.quality = 'specialty';
       if (e.evenlyDried === true) slot.evenlyDried = true;
+      if (isValidProcessingMethod(e.processMethod)) slot.processMethod = e.processMethod;
+      if (typeof e.blendId === 'string' && e.blendId.trim().length > 0) {
+        slot.blendId = e.blendId.trim();
+      }
       return slot;
     }
     return null;
@@ -161,15 +232,18 @@ function sanitizeDryingRack(raw: unknown): DryingRackState {
 function sanitizePlacedObjects(raw: unknown): PlacedObject[] {
   if (!Array.isArray(raw)) return [];
   const valid: PlacedObject[] = [];
+  const seenIds = new Set<string>();
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
     const o = item as Partial<PlacedObject>;
     if (
       typeof o.id === 'string' &&
+      !seenIds.has(o.id) &&
       (o.kind === 'storage_chest' || o.kind === 'extra_drying_rack' || o.kind === 'stone_path') &&
       typeof o.tx === 'number' &&
       typeof o.ty === 'number'
     ) {
+      seenIds.add(o.id);
       valid.push({
         id: o.id,
         kind: o.kind,
@@ -187,47 +261,47 @@ export function serializeFarmSave(
   state: SimulationState,
   options: { mode: 'auto' | 'manual'; soundVolume: number; muted: boolean }
 ): SerializedFarmSave {
+  const synced = syncSimulationDomains(state);
+  const domains = buildSimulationDomains(synced);
+  const farmTiles = synced.locations.hillside_farm.tiles;
+
   return {
     schemaVersion: SAVE_SCHEMA_VERSION,
     meta: {
-      day: state.day,
-      season: state.season,
-      seasonDay: state.seasonDay,
-      timeMinutes: state.timeMinutes,
+      day: synced.day,
+      season: domains.environment.season,
+      seasonDay: domains.environment.seasonDay,
+      timeMinutes: synced.timeMinutes,
+      activeMapId: synced.activeMapId,
       mode: options.mode,
       savedAtIso: new Date().toISOString(),
     },
-    mapId: state.mapId,
-    day: state.day,
-    season: state.season,
-    seasonDay: state.seasonDay,
-    timeMinutes: state.timeMinutes,
-    weather: state.weather,
-    tomorrowWeather: state.tomorrowWeather,
-    reputation: state.reputation,
-    energy: state.energy,
-    coins: state.coins,
-    backpackCapacity: state.backpackCapacity,
-    backpackSlots: state.backpackSlots,
-    upgrades: state.inventory.upgrades,
-    activeHotbarRow: state.activeHotbarRow,
-    activeHotbarCol: state.activeHotbarCol,
-    lockHotbarOnSort: state.lockHotbarOnSort,
-    activeToolIndex: state.activeToolIndex,
-    activeSeedVarietal: state.activeSeedVarietal,
-    waterLevel: state.waterLevel,
-    dryingRack: state.dryingRack,
-    extraDryingRacks: state.extraDryingRacks,
-    placedObjects: state.placedObjects,
-    chests: state.chests,
-    caffeinatedMinutesRemaining: state.caffeinatedMinutesRemaining,
-    orders: state.orders,
-    tiles: state.tiles,
+    activeMapId: synced.activeMapId,
+    locations: synced.locations,
+    regularsState: synced.regularsState,
+    day: synced.day,
+    timeMinutes: synced.timeMinutes,
+    reputation: synced.reputation,
+    coins: synced.coins,
+    backpackCapacity: synced.backpackCapacity,
+    backpackSlots: synced.backpackSlots,
+    orders: synced.orders,
+    tiles: farmTiles,
+    machines: domains.machines,
+    crops: domains.crops,
+    environment: domains.environment,
+    structures: domains.structures,
+    characters: domains.characters,
     soundVolume: options.soundVolume,
     muted: options.muted,
   };
 }
 
+/**
+ * Parses and sanitizes schema v4 multi-location saves, and explicitly migrates legacy
+ * v1, v2, and v3 saves cleanly into v4 (preserving all farm plots, machines, inventory,
+ * and appearance while initializing `highland_town` and `regularsState` defaults).
+ */
 export function parseFarmSave(
   rawJson: string,
   overrides?: {
@@ -237,26 +311,44 @@ export function parseFarmSave(
   }
 ): LoadedFarmBundle | null {
   try {
-    const parsed = JSON.parse(rawJson) as Partial<SerializedFarmSave> & { version?: number };
+    const parsed = JSON.parse(rawJson) as LegacyOrV4SaveShape;
     const loadedSchemaVersion =
       typeof parsed.schemaVersion === 'number' ? parsed.schemaVersion : parsed.version;
-    if (
-      (loadedSchemaVersion !== 1 && loadedSchemaVersion !== SAVE_SCHEMA_VERSION) ||
-      parsed.mapId !== ACTIVE_MAP.id ||
-      typeof parsed.day !== 'number' ||
-      !Array.isArray(parsed.tiles) ||
-      parsed.tiles.length !== ACTIVE_MAP.rows ||
-      parsed.tiles[0]?.length !== ACTIVE_MAP.cols
-    ) {
+    const isLegacyFlat = loadedSchemaVersion === 1 || loadedSchemaVersion === 2;
+    const isV3 = loadedSchemaVersion === 3;
+    const isV4 = loadedSchemaVersion === SAVE_SCHEMA_VERSION;
+    const usesDomains = isV3 || isV4;
+
+    if (!isLegacyFlat && !isV3 && !isV4) {
       return null;
     }
 
+    const rawMapToken = isV4
+      ? parsed.activeMapId ?? parsed.structures?.mapId ?? parsed.mapId
+      : isV3
+        ? parsed.structures?.mapId ?? parsed.mapId
+        : parsed.mapId;
+    const normalizedMapId = normalizeWorldMapId(rawMapToken);
+    if (!normalizedMapId || typeof parsed.day !== 'number') {
+      return null;
+    }
+
+    // Resolve canonical Hillside Farm tile grid (validating exact 24×16 dimensions)
+    const rawFarmTiles = isV4
+      ? parsed.locations?.hillside_farm?.tiles ?? parsed.tiles
+      : parsed.tiles;
+    if (!isValidGridForMap(rawFarmTiles, 'hillside_farm')) {
+      return null;
+    }
+
+    // Extract domain sources cleanly for v3/v4 vs migrated v1/v2 flat saves
+    const rawUpgrades = usesDomains ? parsed.structures?.upgrades : parsed.upgrades;
     const upgrades: FarmUpgrades = {
-      largeDryingRack: Boolean(parsed.upgrades?.largeDryingRack),
-      copperWateringCan: Boolean(parsed.upgrades?.copperWateringCan),
-      coveredDryingShed: Boolean(parsed.upgrades?.coveredDryingShed),
-      largeBackpack: Boolean(parsed.upgrades?.largeBackpack),
-      profilePresetsController: Boolean(parsed.upgrades?.profilePresetsController),
+      largeDryingRack: Boolean(rawUpgrades?.largeDryingRack),
+      copperWateringCan: Boolean(rawUpgrades?.copperWateringCan),
+      coveredDryingShed: Boolean(rawUpgrades?.coveredDryingShed),
+      largeBackpack: Boolean(rawUpgrades?.largeBackpack),
+      profilePresetsController: Boolean(rawUpgrades?.profilePresetsController),
     };
 
     const baseCapacity = upgrades.largeBackpack
@@ -270,39 +362,63 @@ export function parseFarmSave(
       ? Math.max(baseCapacity, parsed.backpackSlots.length)
       : baseCapacity;
     const rawSanitized = sanitizeSlots(parsed.backpackSlots, rawLength);
-    // Automatically migrates v1 saves (inserting the 5 core tools and preserving all existing items)
     const backpackSlots = ensureCoreToolsInSlots(rawSanitized, baseCapacity);
     const capacity = backpackSlots.length;
     const maxWaterLevel = upgrades.copperWateringCan ? COPPER_MAX_WATER : MAX_WATER;
-    const placedObjects = sanitizePlacedObjects(parsed.placedObjects);
+
+    const rawPlacedCombined: unknown[] =
+      isV4 && Array.isArray(parsed.locations?.hillside_farm?.placedObjects)
+        ? parsed.locations!.hillside_farm!.placedObjects!
+        : usesDomains
+          ? [
+              ...(Array.isArray(parsed.machines?.placedMachines)
+                ? parsed.machines.placedMachines
+                : []),
+              ...(Array.isArray(parsed.structures?.placedPaths)
+                ? parsed.structures.placedPaths
+                : []),
+            ]
+          : Array.isArray(parsed.placedObjects)
+            ? parsed.placedObjects
+            : [];
+    const farmPlacedObjects = sanitizePlacedObjects(rawPlacedCombined);
 
     const chests: Record<string, InventorySlot[]> = {};
-    const rawChests = parsed.chests && typeof parsed.chests === 'object' ? parsed.chests : {};
-    for (const obj of placedObjects) {
+    const rawChestsSource = usesDomains ? parsed.machines?.chests : parsed.chests;
+    const rawChests =
+      rawChestsSource && typeof rawChestsSource === 'object' ? rawChestsSource : {};
+    for (const obj of farmPlacedObjects) {
       if (obj.kind === 'storage_chest') {
         chests[obj.id] = sanitizeSlots(rawChests[obj.id], CHEST_CAPACITY);
       }
     }
 
     const extraDryingRacks: Record<string, DryingRackState> = {};
-    const rawExtra =
-      parsed.extraDryingRacks && typeof parsed.extraDryingRacks === 'object'
-        ? parsed.extraDryingRacks
-        : {};
-    for (const obj of placedObjects) {
+    const rawExtraSource = usesDomains
+      ? parsed.machines?.extraDryingRacks
+      : parsed.extraDryingRacks;
+    const rawExtra = rawExtraSource && typeof rawExtraSource === 'object' ? rawExtraSource : {};
+    for (const obj of farmPlacedObjects) {
       if (obj.kind === 'extra_drying_rack') {
         extraDryingRacks[obj.id] = sanitizeDryingRack(rawExtra[obj.id]);
       }
     }
 
     const derivedCal = getSeasonForDay(parsed.day);
+    const rawSeason = usesDomains ? parsed.environment?.season : parsed.season;
+    const rawSeasonDay = usesDomains ? parsed.environment?.seasonDay : parsed.seasonDay;
+    const rawWeather = usesDomains ? parsed.environment?.weather : parsed.weather;
+    const rawTomorrowWeather = usesDomains
+      ? parsed.environment?.tomorrowWeather
+      : parsed.tomorrowWeather;
+
     const loadedSeason: SeasonType =
-      overrides?.season ?? (isValidSeason(parsed.season) ? parsed.season : derivedCal.season);
+      overrides?.season ?? (isValidSeason(rawSeason) ? rawSeason : derivedCal.season);
     const loadedSeasonDay =
-      typeof parsed.seasonDay === 'number' &&
-      parsed.seasonDay >= 1 &&
-      parsed.seasonDay <= DAYS_PER_SEASON
-        ? Math.floor(parsed.seasonDay)
+      typeof rawSeasonDay === 'number' &&
+      rawSeasonDay >= 1 &&
+      rawSeasonDay <= DAYS_PER_SEASON
+        ? Math.floor(rawSeasonDay)
         : derivedCal.seasonDay;
 
     const loadedReputation =
@@ -313,15 +429,71 @@ export function parseFarmSave(
     const weatherOverride = overrides?.weather ?? null;
     const timeOverride = overrides?.timeMinutes ?? null;
     const loadedWeather =
-      weatherOverride ?? (isValidWeather(parsed.weather) ? parsed.weather : 'sunny');
-    const loadedTiles =
+      weatherOverride ?? (isValidWeather(rawWeather) ? rawWeather : 'sunny');
+    const loadedFarmTiles =
       weatherOverride === 'rainy'
-        ? parsed.tiles.map((row) =>
+        ? rawFarmTiles.map((row) =>
             row.map((tile) =>
               tile.soil !== 'none' ? { ...tile, soil: 'wet' as const } : tile
             )
           )
-        : parsed.tiles;
+        : rawFarmTiles;
+
+    const rawTownTiles = parsed.locations?.highland_town?.tiles;
+    const loadedTownTiles = isValidGridForMap(rawTownTiles, 'highland_town')
+      ? rawTownTiles
+      : buildTilesFromWorldMap(getWorldMap('highland_town'));
+    const townPlacedObjects = sanitizePlacedObjects(
+      parsed.locations?.highland_town?.placedObjects
+    );
+
+    const locations: WorldLocationsMap = {
+      hillside_farm: {
+        tiles: loadedFarmTiles,
+        placedObjects: farmPlacedObjects,
+      },
+      highland_town: {
+        tiles: loadedTownTiles,
+        placedObjects: townPlacedObjects,
+      },
+    };
+
+    const activeMapId: WorldMapId = isV4 ? normalizedMapId : 'hillside_farm';
+    const activeLoc = locations[activeMapId];
+    const regularsState = sanitizeRegularsState(parsed.regularsState);
+
+    const rawChar = usesDomains ? parsed.characters : undefined;
+    const rawHotbarRow = usesDomains ? rawChar?.activeHotbarRow : parsed.activeHotbarRow;
+    const rawHotbarCol = usesDomains ? rawChar?.activeHotbarCol : parsed.activeHotbarCol;
+    const rawToolIndex = usesDomains ? rawChar?.activeToolIndex : parsed.activeToolIndex;
+    const rawLockSort = usesDomains ? rawChar?.lockHotbarOnSort : parsed.lockHotbarOnSort;
+    const rawEnergy = usesDomains ? rawChar?.energy : parsed.energy;
+    const rawWater = usesDomains ? rawChar?.waterLevel : parsed.waterLevel;
+    const rawCaff = usesDomains
+      ? rawChar?.caffeinatedMinutesRemaining
+      : parsed.caffeinatedMinutesRemaining;
+    const rawVarietal = usesDomains ? parsed.crops?.activeSeedVarietal : parsed.activeSeedVarietal;
+    const rawMainRack = usesDomains ? parsed.machines?.dryingRack : parsed.dryingRack;
+
+    const activeHotbarRow =
+      typeof rawHotbarRow === 'number'
+        ? Math.max(0, Math.min(getHotbarRowCount(capacity) - 1, Math.floor(rawHotbarRow)))
+        : 0;
+    const activeHotbarCol =
+      typeof rawHotbarCol === 'number'
+        ? Math.max(0, Math.min(HOTBAR_SLOTS - 1, Math.floor(rawHotbarCol)))
+        : typeof rawToolIndex === 'number'
+          ? rawToolIndex === 5
+            ? 4
+            : rawToolIndex === 4
+              ? 5
+              : Math.max(0, Math.min(HOTBAR_SLOTS - 1, Math.floor(rawToolIndex)))
+          : 2;
+
+    const appearance = sanitizeCharacterAppearance(usesDomains ? rawChar?.appearance : undefined);
+    const loadedTimeMinutes =
+      timeOverride ??
+      (typeof parsed.timeMinutes === 'number' ? parsed.timeMinutes : START_TIME_MINUTES);
 
     const meta: SaveMeta =
       parsed.meta && typeof parsed.meta.day === 'number'
@@ -334,6 +506,7 @@ export function parseFarmSave(
               typeof parsed.meta.timeMinutes === 'number'
                 ? parsed.meta.timeMinutes
                 : START_TIME_MINUTES,
+            activeMapId,
             mode: parsed.meta.mode === 'manual' ? 'manual' : 'auto',
             savedAtIso: typeof parsed.meta.savedAtIso === 'string' ? parsed.meta.savedAtIso : '',
           }
@@ -341,11 +514,62 @@ export function parseFarmSave(
             day: parsed.day,
             season: loadedSeason,
             seasonDay: loadedSeasonDay,
-            timeMinutes:
-              typeof parsed.timeMinutes === 'number' ? parsed.timeMinutes : START_TIME_MINUTES,
+            timeMinutes: loadedTimeMinutes,
+            activeMapId,
             mode: 'auto',
             savedAtIso: '',
           };
+
+    const hydratedSim = syncSimulationDomains({
+      mapId: activeMapId,
+      activeMapId,
+      locations,
+      regularsState,
+      day: parsed.day,
+      season: loadedSeason,
+      seasonDay: loadedSeasonDay,
+      timeMinutes: loadedTimeMinutes,
+      weather: loadedWeather,
+      tomorrowWeather: isValidWeather(rawTomorrowWeather)
+        ? rawTomorrowWeather
+        : rollWeatherForSeason(loadedSeason),
+      reputation: loadedReputation,
+      energy: typeof rawEnergy === 'number' ? rawEnergy : MAX_ENERGY,
+      maxEnergy: MAX_ENERGY,
+      coins: typeof parsed.coins === 'number' ? parsed.coins : STARTING_COINS,
+      backpackCapacity: capacity,
+      backpackSlots,
+      inventory: syncDerivedInventory(backpackSlots, upgrades),
+      activeHotbarRow,
+      activeHotbarCol,
+      lockHotbarOnSort: typeof rawLockSort === 'boolean' ? rawLockSort : true,
+      activeToolIndex: typeof rawToolIndex === 'number' ? rawToolIndex : 2,
+      activeSeedVarietal: isValidVarietal(rawVarietal) ? rawVarietal : 'arabica',
+      waterLevel: typeof rawWater === 'number' ? rawWater : maxWaterLevel,
+      maxWaterLevel,
+      dryingRack: sanitizeDryingRack(rawMainRack),
+      extraDryingRacks,
+      placedObjects: activeLoc.placedObjects,
+      chests,
+      caffeinatedMinutesRemaining: typeof rawCaff === 'number' ? Math.max(0, rawCaff) : 0,
+      orders:
+        Array.isArray(parsed.orders) && parsed.orders.length === 3
+          ? parsed.orders
+          : generateDailyOrders(parsed.day, loadedReputation),
+      tiles: activeLoc.tiles,
+      characters: {
+        energy: typeof rawEnergy === 'number' ? rawEnergy : MAX_ENERGY,
+        maxEnergy: MAX_ENERGY,
+        waterLevel: typeof rawWater === 'number' ? rawWater : maxWaterLevel,
+        maxWaterLevel,
+        caffeinatedMinutesRemaining: typeof rawCaff === 'number' ? Math.max(0, rawCaff) : 0,
+        activeHotbarRow,
+        activeHotbarCol,
+        lockHotbarOnSort: typeof rawLockSort === 'boolean' ? rawLockSort : true,
+        activeToolIndex: typeof rawToolIndex === 'number' ? rawToolIndex : 2,
+        appearance,
+      },
+    });
 
     return {
       meta,
@@ -354,62 +578,7 @@ export function parseFarmSave(
           ? Math.max(0, Math.min(1, parsed.soundVolume))
           : 0.75,
       muted: Boolean(parsed.muted),
-      sim: {
-        mapId: parsed.mapId,
-        day: parsed.day,
-        season: loadedSeason,
-        seasonDay: loadedSeasonDay,
-        timeMinutes:
-          timeOverride ??
-          (typeof parsed.timeMinutes === 'number' ? parsed.timeMinutes : START_TIME_MINUTES),
-        weather: loadedWeather,
-        tomorrowWeather: isValidWeather(parsed.tomorrowWeather)
-          ? parsed.tomorrowWeather
-          : rollWeatherForSeason(loadedSeason),
-        reputation: loadedReputation,
-        energy: typeof parsed.energy === 'number' ? parsed.energy : MAX_ENERGY,
-        maxEnergy: MAX_ENERGY,
-        coins: typeof parsed.coins === 'number' ? parsed.coins : STARTING_COINS,
-        backpackCapacity: capacity,
-        backpackSlots,
-        inventory: syncDerivedInventory(backpackSlots, upgrades),
-        activeHotbarRow:
-          typeof parsed.activeHotbarRow === 'number'
-            ? Math.max(0, Math.min(getHotbarRowCount(capacity) - 1, Math.floor(parsed.activeHotbarRow)))
-            : 0,
-        activeHotbarCol:
-          typeof parsed.activeHotbarCol === 'number'
-            ? Math.max(0, Math.min(HOTBAR_SLOTS - 1, Math.floor(parsed.activeHotbarCol)))
-            : typeof parsed.activeToolIndex === 'number'
-              ? parsed.activeToolIndex === 5
-                ? 4
-                : parsed.activeToolIndex === 4
-                  ? 5
-                  : Math.max(0, Math.min(HOTBAR_SLOTS - 1, Math.floor(parsed.activeToolIndex)))
-              : 2,
-        lockHotbarOnSort:
-          typeof parsed.lockHotbarOnSort === 'boolean' ? parsed.lockHotbarOnSort : true,
-        activeToolIndex:
-          typeof parsed.activeToolIndex === 'number' ? parsed.activeToolIndex : 2,
-        activeSeedVarietal: isValidVarietal(parsed.activeSeedVarietal)
-          ? parsed.activeSeedVarietal
-          : 'arabica',
-        waterLevel: typeof parsed.waterLevel === 'number' ? parsed.waterLevel : maxWaterLevel,
-        maxWaterLevel,
-        dryingRack: sanitizeDryingRack(parsed.dryingRack),
-        extraDryingRacks,
-        placedObjects,
-        chests,
-        caffeinatedMinutesRemaining:
-          typeof parsed.caffeinatedMinutesRemaining === 'number'
-            ? Math.max(0, parsed.caffeinatedMinutesRemaining)
-            : 0,
-        orders:
-          Array.isArray(parsed.orders) && parsed.orders.length === 3
-            ? parsed.orders
-            : generateDailyOrders(parsed.day, loadedReputation),
-        tiles: loadedTiles,
-      },
+      sim: hydratedSim,
     };
   } catch {
     return null;

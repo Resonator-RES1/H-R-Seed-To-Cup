@@ -118,7 +118,7 @@ function bakeCropStage(
   const w = du(ASSET_SCALE_SPECS.crop_stage_3.canvasWidthDu); // 64
   const h = du(ASSET_SCALE_SPECS.crop_stage_3.canvasHeightDu); // 56
   const cx = w * 0.5; // 32
-  const baseY = h - 4; // 52
+  const baseY = h - 1; // 55 — flush ground-contact baseline so skew.x sway never slides roots
   const seed = hashSeed('crop_v3', stage, varietal, variant);
   const rng = createSeededRng(seed);
   const root = new Container();
@@ -386,58 +386,98 @@ function bakeBoulder(
   return bakeCraftContainer(renderer, root, size, size);
 }
 
-/** Ground Clutter: 4-Variant Wild Highland Weed Tuft (`8 du H x 11 du W`, grounded base). */
+/**
+ * Ground Clutter: 4-Variant Borderless Wild Highland Grass Clump (`8 du H x 11 du W`).
+ * Pure tapered blades in 3 subtle sage-to-olive tones with zero dark base outline or wildflowers.
+ * Roots anchor flush at `baseY = size - 1` (`anchor.y = 1.0`) so wind `skew.x` never slides roots.
+ */
 function bakeWeed(
   renderer: Renderer,
-  washLib: SurfaceWashLibrary,
+  _washLib: SurfaceWashLibrary,
   variant: Variant4
 ): Texture {
   const size = du(ASSET_SCALE_SPECS.weed.canvasWidthDu); // 64
-  const seed = hashSeed('weed_v2', variant);
+  const cx = size * 0.5;
+  const baseY = size - 1; // 63 — locked flush to ground contact pivot (anchor.y = 1.0)
+  const seed = hashSeed('weed_borderless_v3', variant);
   const rng = createSeededRng(seed);
   const root = new Container();
 
-  const colDark = shiftHex(0x3f6e33, (variant - 1.5) * 5, (variant - 1.5) * 6, 0);
-  const colMid = shiftHex(0x5d8d44, (variant - 1.5) * 6, (variant - 1.5) * 6, 0);
-  const colLight = shiftHex(0x82b35c, (variant - 1.5) * 5, (variant - 1.5) * 5, 0);
-
-  const tuftPts = ruffledFoliageLobePoints(32, 43, 18, 10.5, seed + 5, 6, 0.14, 20);
-  drawWashedShape(root, washLib, {
-    points: tuftPts,
-    fill: colDark,
-    seed: seed + 17,
-    finish: 'smooth',
-    washAlpha: 0.22,
-    highlightAlpha: 0.24,
-    shadowAlpha: 0.26,
-    contourWidth: STROKE_OUTER * 0.84,
-    contourVariance: 0.28,
-    bottomTaperY: 51,
-    bottomTaperBand: 6,
-  });
+  // Subtle 3-tone meadow palette matching hillside sage so tufts emerge organically from the ground
+  const colDeep = shiftHex(0x4b6e35, (variant - 1.5) * 4, (variant - 1.5) * 5, 0);
+  const colMid = shiftHex(0x648b44, (variant - 1.5) * 5, (variant - 1.5) * 5, 0);
+  const colSun = shiftHex(0x88b15f, (variant - 1.5) * 4, (variant - 1.5) * 4, 0);
 
   const g = new Graphics();
-  const bladeCount = 6 + (variant % 3);
-  for (let i = 0; i < bladeCount; i++) {
-    const t = i / Math.max(1, bladeCount - 1);
-    const angle = -Math.PI * 0.86 + t * Math.PI * 0.72 + (rng() - 0.5) * 0.16;
-    const len = 17 + rng() * 11;
-    const col = i % 3 === 0 ? colLight : i % 2 === 0 ? colMid : colDark;
-    drawLeaf(g, 32 + (t - 0.5) * 14, 50, angle, len, 4.3, col, true);
-  }
-  if (variant === 0 || variant === 2) {
-    const fx = variant === 0 ? 25 : 39;
-    g.circle(fx, 33, 3.0).fill(PALETTE.parchment).stroke(tier2Stroke(0x7c8a56, 1.0));
-    g.circle(fx, 33, 1.2).fill(0xe9c04e);
-  }
-  drawGroundNestingTufts(g, 32, 51.5, 28, seed + 77, {
-    collarAlpha: 0.28,
-    bladeCount: 2,
-    pebbleCount: 1,
-    bladeScale: 0.85,
-  });
-  root.addChild(g);
 
+  // Faint soft ground blush directly under blade roots (no ink border, no bowl silhouette)
+  g.ellipse(cx, baseY - 1.5, 16, 4.2).fill({ color: 0x3b5927, alpha: 0.16 });
+  g.ellipse(cx + 1.5, baseY - 1.2, 11, 2.8).fill({ color: 0x2e471e, alpha: 0.14 });
+
+  // Draw pure borderless tapered curved grass blade helper (back-to-front depth layering)
+  const drawBlade = (
+    bx: number,
+    angle: number,
+    length: number,
+    baseWidth: number,
+    bend: number,
+    color: number
+  ) => {
+    const nx = Math.cos(angle);
+    const ny = Math.sin(angle);
+    const px = -ny;
+    const py = nx;
+    const tipX = bx + nx * length + px * bend;
+    const tipY = baseY + ny * length + py * bend;
+    const midX = bx + nx * (length * 0.52) + px * (bend * 0.34);
+    const midY = baseY + ny * (length * 0.52) + py * (bend * 0.34);
+    const hw = baseWidth * 0.5;
+    const mw = baseWidth * 0.32;
+
+    g.moveTo(bx - px * hw, baseY - py * hw * 0.25)
+      .quadraticCurveTo(midX - px * mw, midY - py * mw * 0.25, tipX, tipY)
+      .quadraticCurveTo(midX + px * mw, midY + py * mw * 0.25, bx + px * hw, baseY + py * hw * 0.25)
+      .closePath()
+      .fill({ color, alpha: 0.96 });
+  };
+
+  // Back tier: deeper shaded wide blades fanning gently outward
+  const backCount = 4 + (variant % 2);
+  for (let i = 0; i < backCount; i++) {
+    const t = backCount === 1 ? 0.5 : i / (backCount - 1);
+    const bx = cx + (t - 0.5) * 18 + (rng() - 0.5) * 2.4;
+    const spread = (t - 0.5) * 0.92;
+    const angle = -Math.PI * 0.5 + spread + (rng() - 0.5) * 0.12;
+    const len = 18 + (1 - Math.abs(t - 0.5) * 1.1) * 11 + rng() * 5;
+    const bend = spread * (6 + rng() * 5);
+    drawBlade(bx, angle, len, 4.4 + rng() * 1.1, bend, colDeep);
+  }
+
+  // Middle tier: sage-olive blades bridging deep & sunlit tones
+  const midCount = 3 + ((variant + 1) % 2);
+  for (let i = 0; i < midCount; i++) {
+    const t = midCount === 1 ? 0.5 : i / (midCount - 1);
+    const bx = cx + (t - 0.5) * 15 + (rng() - 0.5) * 2.6;
+    const spread = (t - 0.5) * 0.78;
+    const angle = -Math.PI * 0.5 + spread + (rng() - 0.5) * 0.14;
+    const len = 21 + (1 - Math.abs(t - 0.5)) * 10 + rng() * 4.5;
+    const bend = spread * (5 + rng() * 5) - 1.2;
+    drawBlade(bx, angle, len, 3.7 + rng() * 0.9, bend, colMid);
+  }
+
+  // Front tier: crisp sunlit top-left accent blades for depth & airy separation
+  const litCount = 2 + (variant % 2);
+  for (let i = 0; i < litCount; i++) {
+    const t = litCount === 1 ? 0.5 : i / (litCount - 1);
+    const bx = cx - 4 + t * 11 + (rng() - 0.5) * 2.2;
+    const spread = (t - 0.5) * 0.62 - 0.14;
+    const angle = -Math.PI * 0.5 + spread + (rng() - 0.5) * 0.1;
+    const len = 16 + rng() * 11;
+    const bend = spread * 5.2 - 1.8;
+    drawBlade(bx, angle, len, 2.8 + rng() * 0.8, bend, colSun);
+  }
+
+  root.addChild(g);
   return bakeCraftContainer(renderer, root, size, size);
 }
 
@@ -656,10 +696,252 @@ function bakeBush(
   return bakeCraftContainer(renderer, root, w, h);
 }
 
+interface PineTierSpec {
+  apexY: number;
+  halfSpan: number;
+  boughDrop: number;
+  scallops: number;
+  underCol: number;
+  mainCol: number;
+  litCol: number;
+  sunCol: number;
+  leanX: number;
+}
+
 /**
- * Towering Pine Tree TRUNK (`entityLayer`, 4 structural variants):
- * Flared roots (`2-3 du` outward flare), broken vertical bark grain fissures & knots,
- * tapered/open bottom ink (`bottomTaperY`), and nested grass tufts & pebbles.
+ * Generates a sweeping, downward-drooping conical pine bough polygon (angled ~30°-40° outward)
+ * with gently arched upper shoulders and soft, multi-sample rounded needle cushions along its
+ * lower edge (matching the painterly feel of broadleaf foliage with zero sharp V-notches).
+ */
+function buildSweepingPineBoughPolygon(
+  cx: number,
+  apexY: number,
+  halfSpan: number,
+  boughDrop: number,
+  scallops: number,
+  seed: number
+): number[] {
+  const rng = createSeededRng(seed);
+  const pts: number[] = [];
+
+  // Apex shoulder slightly below top of tier so tiers interlock organically
+  const topShoulderW = Math.max(4, halfSpan * 0.14);
+  const leftTipX = cx - halfSpan - (rng() - 0.42) * 4.5;
+  const rightTipX = cx + halfSpan + (rng() - 0.42) * 4.5;
+  const leftTipY = apexY + boughDrop + (rng() - 0.5) * 4.2;
+  const rightTipY = apexY + boughDrop + (rng() - 0.5) * 4.2;
+
+  // Right sweeping concave-arching outer edge (angled downward ~30-40 degrees)
+  const sideSteps = 6;
+  for (let i = 0; i <= sideSteps; i++) {
+    const t = i / sideSteps;
+    const x = cx + topShoulderW * (1 - t) + (rightTipX - cx) * Math.pow(t, 0.93);
+    const y = apexY + (rightTipY - apexY) * Math.pow(t, 0.84) + Math.sin(t * Math.PI) * -4.2;
+    pts.push(x, y);
+  }
+
+  // Build organically varied cushion widths so pine fringes never look mechanically symmetric
+  const count = Math.max(3, scallops);
+  const weights: number[] = [];
+  let totalW = 0;
+  for (let i = 0; i < count; i++) {
+    const w = 0.78 + rng() * 0.48;
+    weights.push(w);
+    totalW += w;
+  }
+
+  // Bottom fringe: soft multi-point rounded needle cushions sweeping from right tip to left tip
+  let tCursor = 0;
+  const subSamples = 5;
+  for (let i = 0; i < count; i++) {
+    const t0 = tCursor;
+    const span = weights[i] / totalW;
+    const t1 = i === count - 1 ? 1 : t0 + span;
+    tCursor = t1;
+
+    const cushionDepth = boughDrop * (0.14 + rng() * 0.11);
+    const cushionSkew = (rng() - 0.5) * 0.16;
+    const dimpleLift = boughDrop * (0.02 + rng() * 0.035);
+
+    // Sample rounded dome profile (skip u=0 after first cushion to avoid duplicate seam vertices)
+    const startS = i === 0 ? 1 : 0;
+    for (let s = startS; s <= subSamples; s++) {
+      const u = s / subSamples;
+      // Gently skew dome peak slightly left or right for hand-painted organic irregularity
+      const uShaped = Math.max(0, Math.min(1, u + Math.sin(u * Math.PI) * cushionSkew));
+      const t = t0 + (t1 - t0) * uShaped;
+
+      const bx = rightTipX + (leftTipX - rightTipX) * t;
+      const baseLine = rightTipY + (leftTipY - rightTipY) * t;
+      const archCenter = Math.sin(t * Math.PI) * (boughDrop * 0.22);
+
+      // Soft rounded cushion dome (pow(sin, 0.72) yields plump pillowy needle tufts instead of spikes)
+      const dome = Math.pow(Math.sin(u * Math.PI), 0.72) * cushionDepth;
+      // Gentle shallow crease at cushion seams instead of sharp V-notches
+      const seamLift = s === 0 || s === subSamples ? dimpleLift : 0;
+      // Softly round the outermost right/left corner tips so tips never read as sharp needles
+      const tipSoft = Math.sin(Math.min(1, t * 6) * (Math.PI * 0.5)) *
+        Math.sin(Math.min(1, (1 - t) * 6) * (Math.PI * 0.5));
+
+      pts.push(bx, baseLine + archCenter + dome * (0.45 + 0.55 * tipSoft) - seamLift);
+    }
+  }
+
+  // Left sweeping tip & return curve up toward apex
+  for (let i = sideSteps - 1; i >= 0; i--) {
+    const t = i / sideSteps;
+    const x = cx - topShoulderW * (1 - t) + (leftTipX - cx) * Math.pow(t, 0.93);
+    const y = apexY + (leftTipY - apexY) * Math.pow(t, 0.84) + Math.sin(t * Math.PI) * -4.2;
+    pts.push(x, y);
+  }
+
+  return pts;
+}
+
+/** Shared pine bough tier painter: deep under-bough shadow + main swept needles + sunlit top-left tips. */
+function drawSweepingPineTier(
+  root: Container,
+  washLib: SurfaceWashLibrary,
+  cx: number,
+  spec: PineTierSpec,
+  seed: number,
+  drawPeekingLimbs = false
+): void {
+  const tierCx = cx + spec.leanX;
+
+  if (drawPeekingLimbs) {
+    const limbG = new Graphics();
+    limbG
+      .moveTo(cx, spec.apexY + spec.boughDrop * 0.48)
+      .lineTo(tierCx - spec.halfSpan * 0.42, spec.apexY + spec.boughDrop * 0.82)
+      .moveTo(cx, spec.apexY + spec.boughDrop * 0.46)
+      .lineTo(tierCx + spec.halfSpan * 0.4, spec.apexY + spec.boughDrop * 0.84)
+      .stroke(tier1Stroke(3.6));
+    limbG
+      .moveTo(cx, spec.apexY + spec.boughDrop * 0.48)
+      .lineTo(tierCx - spec.halfSpan * 0.4, spec.apexY + spec.boughDrop * 0.81)
+      .moveTo(cx, spec.apexY + spec.boughDrop * 0.46)
+      .lineTo(tierCx + spec.halfSpan * 0.38, spec.apexY + spec.boughDrop * 0.83)
+      .stroke({ width: 1.9, color: 0x5c3822 });
+    root.addChild(limbG);
+  }
+
+  // Deep cool pine-teal under-bough shadow skirt peeking below the swept needle fringe
+  const underPts = buildSweepingPineBoughPolygon(
+    tierCx + 2.2,
+    spec.apexY + 7.5,
+    spec.halfSpan * 0.94,
+    spec.boughDrop * 1.03,
+    Math.max(4, spec.scallops - 1),
+    seed + 13
+  );
+  drawWashedShape(root, washLib, {
+    points: underPts,
+    fill: spec.underCol,
+    seed: seed + 19,
+    finish: 'rough',
+    washAlpha: 0.28,
+    highlightAlpha: 0.08,
+    shadowAlpha: 0.42,
+    contourWidth: STROKE_OUTER * 0.96,
+    contourVariance: 0.24,
+  });
+
+  // Main sweeping downward-drooping bough skirt
+  const mainPts = buildSweepingPineBoughPolygon(
+    tierCx,
+    spec.apexY,
+    spec.halfSpan,
+    spec.boughDrop,
+    spec.scallops,
+    seed + 37
+  );
+  drawWashedShape(root, washLib, {
+    points: mainPts,
+    fill: spec.mainCol,
+    seed: seed + 47,
+    finish: 'rough',
+    washAlpha: 0.26,
+    highlightAlpha: 0.34,
+    shadowAlpha: 0.32,
+    highlightDepth: 2.6,
+    shadowDepth: 3.4,
+    contourWidth: STROKE_OUTER * 1.04,
+    contourVariance: 0.26,
+    drawClippedDetails: (g) => {
+      // Sunlit top-left sweeping needle shoulder fan
+      g.moveTo(tierCx - 2, spec.apexY + 2)
+        .quadraticCurveTo(
+          tierCx - spec.halfSpan * 0.36,
+          spec.apexY + spec.boughDrop * 0.28,
+          tierCx - spec.halfSpan * 0.8,
+          spec.apexY + spec.boughDrop * 0.86
+        )
+        .lineTo(tierCx - spec.halfSpan * 0.22, spec.apexY + spec.boughDrop * 0.72)
+        .closePath()
+        .fill({ color: spec.litCol, alpha: 0.56 });
+
+      // Crisp warm sunlit needle streak on uppermost left slope
+      g.moveTo(tierCx - 4, spec.apexY + 5)
+        .quadraticCurveTo(
+          tierCx - spec.halfSpan * 0.28,
+          spec.apexY + spec.boughDrop * 0.28,
+          tierCx - spec.halfSpan * 0.62,
+          spec.apexY + spec.boughDrop * 0.62
+        )
+        .stroke({ width: 3.2, color: spec.sunCol, alpha: 0.32, cap: 'round' });
+
+      // Subtle cool shading sweeping down the right underside
+      g.moveTo(tierCx + 4, spec.apexY + 4)
+        .quadraticCurveTo(
+          tierCx + spec.halfSpan * 0.38,
+          spec.apexY + spec.boughDrop * 0.42,
+          tierCx + spec.halfSpan * 0.88,
+          spec.apexY + spec.boughDrop * 0.96
+        )
+        .lineTo(tierCx + spec.halfSpan * 0.25, spec.apexY + spec.boughDrop * 0.98)
+        .closePath()
+        .fill({ color: spec.underCol, alpha: 0.38 });
+
+      // Open tapering needle-cluster parting lines radiating softly down from center
+      const creaseCount = spec.halfSpan > 48 ? 3 : 2;
+      for (let c = 0; c < creaseCount; c++) {
+        const frac = (c - (creaseCount - 1) * 0.5) * 0.42;
+        const xStart = tierCx + frac * spec.halfSpan * 0.4;
+        const xEnd = tierCx + frac * spec.halfSpan * 0.95;
+        drawTaperingCreaseArc(
+          g,
+          xStart,
+          spec.apexY + spec.boughDrop * 0.36,
+          (xStart + xEnd) * 0.5,
+          spec.apexY + spec.boughDrop * 0.66,
+          xEnd,
+          spec.apexY + spec.boughDrop * 0.88,
+          darkenHex(spec.underCol, 0.72),
+          1.25
+        );
+      }
+    },
+  });
+}
+
+function getPinePaletteAndLean(variant: Variant4) {
+  const shift = (variant - 1.5) * 5;
+  return {
+    windLean: (variant - 1.5) * 2.0,
+    colDeep: mixHex(shiftHex(0x133e33, shift, shift, 0), 0x132436, 0.28),
+    colMid1: shiftHex(0x1c5642, shift, shift + 2, 0),
+    colMid2: shiftHex(0x286e51, shift, shift + 3, 0),
+    colLit: shiftHex(0x3c8f65, shift, shift + 4, 0),
+    colSun: shiftHex(0x62b484, shift, shift + 3, 0),
+  };
+}
+
+/**
+ * Towering Pine Tree TRUNK + LOWEST BOUGH TIER (`entityLayer`, 4 structural variants):
+ * Flared roots (`2-3 du` outward flare), broken vertical bark fissures, open bottom seam,
+ * and **Tier 1 (widest drooping bough skirt)** so the player standing immediately south of
+ * the trunk is NEVER obscured behind lower wide boughs on `frontLayer`.
  */
 function buildPineTreeTrunkContent(
   root: Container,
@@ -670,9 +952,10 @@ function buildPineTreeTrunkContent(
   const h = du(ASSET_SCALE_SPECS.pine_tree.canvasHeightDu); // 240
   const cx = w * 0.5; // 92
   const baseY = h - 8; // 232
-  const seed = hashSeed('pine_trunk_v2', variant);
+  const seed = hashSeed('pine_trunk_v3', variant);
   const rng = createSeededRng(seed);
   const lean = (variant - 1.5) * 1.4;
+  const pal = getPinePaletteAndLean(variant);
 
   // Flared root buttresses flaring 2-3 du (10-12px) outward at ground contact
   const flareL = 23 + (variant % 2) * 3;
@@ -680,9 +963,9 @@ function buildPineTreeTrunkContent(
   const trunkPts = jitterPolygon(
     [
       cx - 10.5 + lean,
-      baseY - 76,
+      baseY - 78,
       cx + 10.5 + lean,
-      baseY - 76,
+      baseY - 78,
       cx + 13.5,
       baseY - 18,
       cx + flareR,
@@ -718,12 +1001,10 @@ function buildPineTreeTrunkContent(
     bottomTaperY: baseY,
     bottomTaperBand: 8,
     drawClippedDetails: (g) => {
-      // Broken vertical bark grain fissures
       g.moveTo(cx - 4 + lean * 0.5, baseY - 64).lineTo(cx - 5, baseY - 34).stroke(tier2Stroke(barkLine, 1.35));
       g.moveTo(cx - 6, baseY - 28).lineTo(cx - 12, baseY - 6).stroke(tier2Stroke(barkLine, 1.2));
       g.moveTo(cx + 3 + lean * 0.5, baseY - 56).lineTo(cx + 4.5, baseY - 22).stroke(tier2Stroke(barkLine, 1.25));
       g.moveTo(cx + 6, baseY - 18).lineTo(cx + 12, baseY - 5).stroke(tier2Stroke(barkLine, 1.15));
-      // Small bark knot
       if (variant % 2 === 0) {
         g.ellipse(cx + (rng() - 0.5) * 5, baseY - 38, 2.6, 4.2).stroke(tier2Stroke(barkLine, 1.1));
       }
@@ -739,12 +1020,33 @@ function buildPineTreeTrunkContent(
     bladeScale: 1.05,
   });
   root.addChild(nestG);
+
+  // Tier 1 (lowest widest sweeping bough skirt) lives in entityLayer alongside the trunk
+  // so the Farmer standing south of the pine correctly sorts IN FRONT of its wide lower skirt.
+  drawSweepingPineTier(
+    root,
+    washLib,
+    cx,
+    {
+      apexY: baseY - 118,
+      halfSpan: 78,
+      boughDrop: 52,
+      scallops: 7,
+      underCol: pal.colDeep,
+      mainCol: pal.colMid1,
+      litCol: pal.colMid2,
+      sunCol: pal.colLit,
+      leanX: pal.windLean * 0.35,
+    },
+    hashSeed('pine_tier1_v4', variant),
+    true
+  );
 }
 
 /**
- * Towering Pine Tree CANOPY (`frontLayer`, 4 structural variants, 56 du H x 42 du W):
- * Irregular, slightly drooping shaggy bough tiers built from overlapping ruffled evergreen
- * sub-lobes across 3 tonal depth tiers, with peeking dark bark limbs & open needle creases.
+ * Towering Pine Tree UPPER CANOPY (`frontLayer`, 4 structural variants, 56 du H x 42 du W):
+ * Sweeping downward-drooping conical Tiers 2–4 angled outward ~30°–40° tapering cleanly
+ * to a pointed evergreen spire tip (Tier 1 lives in the Y-sorted trunk layer).
  */
 function buildPineTreeCanopyContent(
   root: Container,
@@ -755,163 +1057,85 @@ function buildPineTreeCanopyContent(
   const h = du(ASSET_SCALE_SPECS.pine_tree.canvasHeightDu); // 240
   const cx = w * 0.5; // 92
   const baseY = h - 8; // 232
-  const seed = hashSeed('pine_canopy_v3', variant);
-  const rng = createSeededRng(seed);
-  const shift = (variant - 1.5) * 5;
-  const windLean = (variant - 1.5) * 2.2;
+  const seed = hashSeed('pine_canopy_v4', variant);
+  const pal = getPinePaletteAndLean(variant);
 
-  const colDeep = mixHex(shiftHex(0x164438, shift, shift, 0), 0x162638, 0.25);
-  const colMid1 = shiftHex(0x1f5c47, shift, shift + 2, 0);
-  const colMid2 = shiftHex(0x2b7556, shift, shift + 3, 0);
-  const colLit = shiftHex(0x3e9269, shift, shift + 4, 0);
-  const colSun = shiftHex(0x5eb381, shift, shift + 3, 0);
-
-  // Peeking dark wood bough limbs visible through lower evergreen gaps
-  const limbG = new Graphics();
-  limbG
-    .moveTo(cx, baseY - 72)
-    .lineTo(cx - 28, baseY - 62)
-    .moveTo(cx, baseY - 76)
-    .lineTo(cx + 26, baseY - 64)
-    .moveTo(cx + windLean * 0.4, baseY - 114)
-    .lineTo(cx - 20, baseY - 106)
-    .stroke(tier1Stroke(3.4));
-  limbG
-    .moveTo(cx, baseY - 72)
-    .lineTo(cx - 26, baseY - 63)
-    .moveTo(cx, baseY - 76)
-    .lineTo(cx + 24, baseY - 65)
-    .stroke({ width: 1.8, color: 0x613c24 });
-  root.addChild(limbG);
-
-  // 4 irregular, slightly drooping shaggy evergreen bough tiers composed of overlapping sub-lobes
-  const tierDefs: Array<{
-    y: number;
-    span: number;
-    drop: number;
-    underCol: number;
-    mainCol: number;
-    litCol: number;
-  }> = [
-    { y: baseY - 62, span: 68, drop: 20, underCol: colDeep, mainCol: colMid1, litCol: colMid2 },
-    { y: baseY - 106, span: 58, drop: 18, underCol: colDeep, mainCol: colMid2, litCol: colLit },
-    { y: baseY - 148, span: 44, drop: 15, underCol: colMid1, mainCol: colMid2, litCol: colLit },
-    { y: baseY - 186, span: 28, drop: 12, underCol: colMid2, mainCol: colLit, litCol: colSun },
+  const upperTiers: PineTierSpec[] = [
+    {
+      apexY: baseY - 156,
+      halfSpan: 64,
+      boughDrop: 50,
+      scallops: 6,
+      underCol: pal.colDeep,
+      mainCol: pal.colMid2,
+      litCol: pal.colLit,
+      sunCol: pal.colSun,
+      leanX: pal.windLean * 0.65,
+    },
+    {
+      apexY: baseY - 190,
+      halfSpan: 48,
+      boughDrop: 46,
+      scallops: 5,
+      underCol: pal.colMid1,
+      mainCol: pal.colMid2,
+      litCol: pal.colLit,
+      sunCol: pal.colSun,
+      leanX: pal.windLean * 1.0,
+    },
+    {
+      apexY: baseY - 224,
+      halfSpan: 31,
+      boughDrop: 42,
+      scallops: 4,
+      underCol: pal.colMid1,
+      mainCol: pal.colLit,
+      litCol: pal.colSun,
+      sunCol: shiftHex(pal.colSun, 14, 14, 10),
+      leanX: pal.windLean * 1.35,
+    },
   ];
 
-  tierDefs.forEach((tier, tIdx) => {
-    const leanX = windLean * (0.4 + tIdx * 0.35);
-    const leftAsym = (rng() - 0.5) * 6;
-    const rightAsym = (rng() - 0.5) * 6;
-
-    // 1. Tier 1 cool under-bough drooping right & left wings (asymmetric shaggy clusters)
-    const rightWing = ruffledFoliageLobePoints(
-      cx + tier.span * 0.48 + leanX + rightAsym,
-      tier.y + tier.drop * 0.38,
-      tier.span * 0.46,
-      tier.drop * 0.92,
-      seed + tIdx * 41 + 3,
-      6,
-      0.16,
-      22
-    );
-    const leftWing = ruffledFoliageLobePoints(
-      cx - tier.span * 0.48 + leanX + leftAsym,
-      tier.y + tier.drop * 0.32,
-      tier.span * 0.45,
-      tier.drop * 0.88,
-      seed + tIdx * 41 + 11,
-      6,
-      0.16,
-      22
-    );
-
-    drawWashedShape(root, washLib, {
-      points: rightWing,
-      fill: darkenHex(tier.underCol, 0.9),
-      seed: seed + 100 + tIdx * 37,
-      finish: 'rough',
-      washAlpha: 0.28,
-      highlightAlpha: 0.12,
-      shadowAlpha: 0.38,
-      hatch: tIdx < 2,
-      hatchAlpha: 0.24,
-      contourWidth: STROKE_OUTER * 1.02,
-      contourVariance: 0.32,
-    });
-    drawWashedShape(root, washLib, {
-      points: leftWing,
-      fill: tier.underCol,
-      seed: seed + 120 + tIdx * 37,
-      finish: 'rough',
-      washAlpha: 0.28,
-      highlightAlpha: 0.24,
-      shadowAlpha: 0.32,
-      contourWidth: STROKE_OUTER * 1.02,
-      contourVariance: 0.32,
-    });
-
-    // 2. Tier 2 main central drooping shaggy bough fan
-    const centerBough = ruffledFoliageLobePoints(
-      cx + leanX,
-      tier.y - tier.drop * 0.22,
-      tier.span * 0.64,
-      tier.drop * 1.38,
-      seed + tIdx * 41 + 23,
-      7,
-      0.15,
-      24
-    );
-    drawWashedShape(root, washLib, {
-      points: centerBough,
-      fill: tier.mainCol,
-      seed: seed + 200 + tIdx * 43,
-      finish: 'rough',
-      washAlpha: 0.28,
-      highlightAlpha: 0.34,
-      shadowAlpha: 0.3,
-      highlightDepth: 2.8,
-      shadowDepth: 3.6,
-      contourWidth: STROKE_OUTER * 1.05,
-      contourVariance: 0.3,
-      drawClippedDetails: (g) => {
-        // Sunlit top-left evergreen needle cluster
-        g.ellipse(
-          cx - tier.span * 0.18 + leanX,
-          tier.y - tier.drop * 0.55,
-          tier.span * 0.26,
-          tier.drop * 0.52
-        ).fill({ color: tier.litCol, alpha: 0.52 });
-        // Open tapering needle-tier crease lines
-        drawTaperingCreaseArc(
-          g,
-          cx - tier.span * 0.32 + leanX,
-          tier.y + 1,
-          cx + leanX,
-          tier.y + 8,
-          cx + tier.span * 0.32 + leanX,
-          tier.y + 1,
-          darkenHex(tier.underCol, 0.72),
-          1.35
-        );
-      },
-    });
+  upperTiers.forEach((tier, idx) => {
+    drawSweepingPineTier(root, washLib, cx, tier, seed + idx * 97, idx === 0);
   });
 
-  // Top storybook pine spire tip peaking cleanly around y = 8 (56 du = 224px total height!)
-  const spirePts = ruffledFoliageLobePoints(cx + windLean * 1.5, baseY - 208, 16, 17, seed + 399, 5, 0.16, 18);
+  // Tapered pointed evergreen spire crest peaking cleanly near y = 8 (56 du total height)
+  const spireX = cx + pal.windLean * 1.55;
+  const spirePts = [
+    spireX,
+    baseY - 225,
+    spireX + 9,
+    baseY - 208,
+    spireX + 14,
+    baseY - 198,
+    spireX + 6,
+    baseY - 201,
+    spireX,
+    baseY - 196,
+    spireX - 6,
+    baseY - 201,
+    spireX - 14,
+    baseY - 198,
+    spireX - 9,
+    baseY - 208,
+  ];
   drawWashedShape(root, washLib, {
     points: spirePts,
-    fill: colLit,
+    fill: pal.colLit,
     seed: seed + 409,
     finish: 'smooth',
-    washAlpha: 0.24,
-    highlightAlpha: 0.42,
-    shadowAlpha: 0.24,
-    contourWidth: STROKE_OUTER,
-    contourVariance: 0.28,
+    washAlpha: 0.22,
+    highlightAlpha: 0.44,
+    shadowAlpha: 0.26,
+    contourWidth: STROKE_OUTER * 0.94,
+    contourVariance: 0.22,
     drawClippedDetails: (g) => {
-      g.ellipse(cx + windLean * 1.5 - 4, baseY - 213, 7, 7).fill({ color: colSun, alpha: 0.62 });
+      g.moveTo(spireX - 1, baseY - 223)
+        .lineTo(spireX - 10, baseY - 200)
+        .lineTo(spireX - 1, baseY - 204)
+        .closePath()
+        .fill({ color: pal.colSun, alpha: 0.62 });
     },
   });
 }

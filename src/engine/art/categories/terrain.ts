@@ -58,6 +58,10 @@ export interface TerrainTextures {
   soil_wet_2: Texture;
   soil_dry_masks: Texture[]; // length 16 (bitmask 0..15)
   soil_wet_masks: Texture[]; // length 16 (bitmask 0..15)
+  soil_wet_overlay_masks: Texture[]; // length 16 (4-bit wet CTM, 96x96 padded 4 du organic contour + damp halo)
+  soil_surface_wash: Texture; // seamless 256x256 world-space mottled earthen wash (addressMode='repeat')
+  soil_dry_inner_corner: Record<InnerCornerDir, Texture[]>; // 2 seeded variants per concave corner
+  soil_wet_inner_corner: Record<InnerCornerDir, Texture[]>; // 2 seeded variants per concave corner
   soil_wet_bleed: Record<CardinalDir, Texture>;
 
   stone_path: Texture;
@@ -103,87 +107,84 @@ function bakeConnectedSoilTile(
   const root = new Container();
 
   const inset = du(0.75); // 3 world px inset on exposed sides only
-  const cornerR = du(1.85);
+  const cornerR = du(3.2); // generous rounded outer corner softening tilled bed silhouettes
   const { points, x0, y0, x1, y1, exposedEdges } = buildConnectedTilePoints(
     size,
     mask,
     inset,
     cornerR,
     seed,
-    0.55
+    0.6
   );
 
-  const baseFill = wet ? PALETTE.soilWet : PALETTE.soilDry;
-  const fill = shiftHex(
-    baseFill,
-    Math.round((rng() - 0.5) * 8),
-    Math.round((rng() - 0.5) * 6),
-    Math.round((rng() - 0.5) * 4)
-  );
+  // Lock all connected soil tiles to one exact uniform base color so tile seams never show
+  const fill = wet ? PALETTE.soilWet : PALETTE.soilDry;
   const furrowDark = wet ? 0x3b2213 : 0x73492a;
   const ridgeLight = wet ? 0x7a5136 : 0xc08c5c;
   const rimCol = wet ? 0x3d2213 : 0x6f4729;
   const coolShadow = mixHex(darkenHex(fill, 0.44), 0x222938, 0.34);
 
-  // 1. Base silhouette fill
+  // 0. Soft outer earthen shoulder bevel blending rounded outer corners into meadow grade
+  const bevelG = new Graphics();
+  bevelG.poly(points, true).stroke({
+    width: 5.5,
+    color: wet ? 0x5c4028 : 0x9b7952,
+    alpha: 0.3,
+    join: 'round',
+  });
+  root.addChild(bevelG);
+
+  // 1. Uniform base silhouette fill (continuous world-space wash projected over plot in terrainRenderer)
   const fillG = new Graphics();
   fillG.poly(points, true).fill(fill);
   root.addChild(fillG);
 
-  // 2. Clipped rough mineral wash + continuous borderless furrows + recessed inner drop-shadow lip
+  // 2. Clipped continuous borderless furrows + recessed inner drop-shadow lip
   const clipped = new Container();
   const maskG = new Graphics();
   maskG.poly(points, true).fill(0xffffff);
   clipped.addChild(maskG);
   clipped.mask = maskG;
 
-  const wash = new TilingSprite({
-    texture: washLib.rough,
-    width: size + 8,
-    height: size + 8,
-  });
-  wash.position.set(-4, -4);
-  wash.tilePosition.set(Math.floor(rng() * 256), Math.floor(rng() * 256));
-  wash.alpha = wet ? 0.32 : 0.36;
-  clipped.addChild(wash);
-
   const detailG = new Graphics();
 
   // Continuous horizontal plowed furrows spanning flush across connected E/W edges
+  // Deterministic row wave matches identically across horizontal neighbors so furrows never step
   const furrowStartX = isEdgeExposed(mask, BIT_W) ? x0 + 4 : -2;
   const furrowEndX = isEdgeExposed(mask, BIT_E) ? x1 - 4 : size + 2;
   const furrowYs = [du(2.9), du(6.35), du(9.8), du(13.25)];
+  const furrowWaves = [0.45, -0.35, 0.4, -0.42];
 
   for (let row = 0; row < furrowYs.length; row++) {
     const fy = furrowYs[row];
-    const wave = (rng() - 0.5) * 1.1;
+    const wave = furrowWaves[row];
     detailG
       .moveTo(furrowStartX, fy)
       .quadraticCurveTo((furrowStartX + furrowEndX) * 0.5, fy + wave, furrowEndX, fy)
-      .stroke({ width: 3.1, color: furrowDark, alpha: 0.72, cap: 'round' });
+      .stroke({ width: 3.0, color: furrowDark, alpha: 0.68, cap: 'round' });
     detailG
       .moveTo(furrowStartX, fy - 2.3)
       .quadraticCurveTo((furrowStartX + furrowEndX) * 0.5, fy - 2.3 + wave * 0.7, furrowEndX, fy - 2.3)
-      .stroke({ width: 1.5, color: ridgeLight, alpha: wet ? 0.44 : 0.6, cap: 'round' });
+      .stroke({ width: 1.45, color: ridgeLight, alpha: wet ? 0.4 : 0.56, cap: 'round' });
   }
 
-  // Organic soil clods & mineral pebbles scattered cleanly inside bed
-  const clodCount = 5 + Math.floor(rng() * 3);
+  // Organic soil clods & mineral pebbles kept safely inside tile interior (never sliced at seams)
+  const clodCount = 4 + Math.floor(rng() * 3);
   for (let i = 0; i < clodCount; i++) {
-    const cx = x0 + 6 + rng() * Math.max(8, x1 - x0 - 12);
-    const cy = y0 + 6 + rng() * Math.max(8, y1 - y0 - 12);
-    const cr = 1.4 + rng() * 1.7;
+    const cx = x0 + 10 + rng() * Math.max(8, x1 - x0 - 20);
+    const cy = y0 + 10 + rng() * Math.max(8, y1 - y0 - 20);
+    const cr = 1.3 + rng() * 1.5;
     detailG.ellipse(cx, cy, cr, cr * 0.72).fill({
       color: i % 2 === 0 ? furrowDark : ridgeLight,
-      alpha: wet ? 0.42 : 0.54,
+      alpha: wet ? 0.36 : 0.44,
     });
   }
 
   if (wet) {
     for (let i = 0; i < 3; i++) {
-      const sx = x0 + 10 + rng() * Math.max(10, x1 - x0 - 20);
-      const sy = y0 + 9 + rng() * Math.max(10, y1 - y0 - 18);
-      detailG.ellipse(sx, sy, 4.5 + rng() * 3.5, 1.5).fill({ color: 0xb78b68, alpha: 0.3 });
+      const sx = x0 + 11 + rng() * Math.max(10, x1 - x0 - 22);
+      const sy = y0 + 10 + rng() * Math.max(10, y1 - y0 - 20);
+      detailG.ellipse(sx, sy, 4.5 + rng() * 3.2, 1.45).fill({ color: 0xb78b68, alpha: 0.28 });
     }
   }
 
@@ -255,8 +256,111 @@ function bakeConnectedSoilTile(
       rimAlpha
     );
   }
+
+  // Subtle corner grass tufts overlapping rounded exposed outer corners
+  const outerCorners: Array<[boolean, boolean, number, number, number]> = [
+    [isEdgeExposed(mask, BIT_N), isEdgeExposed(mask, BIT_W), x0 + 4, y0 + 5, -1],
+    [isEdgeExposed(mask, BIT_N), isEdgeExposed(mask, BIT_E), x1 - 4, y0 + 5, 1],
+    [isEdgeExposed(mask, BIT_S), isEdgeExposed(mask, BIT_W), x0 + 4, y1 - 4, -1],
+    [isEdgeExposed(mask, BIT_S), isEdgeExposed(mask, BIT_E), x1 - 4, y1 - 4, 1],
+  ];
+  for (let i = 0; i < outerCorners.length; i++) {
+    const [e1, e2, cxCorner, cyCorner, sgn] = outerCorners[i];
+    if (!e1 || !e2) continue;
+    rimG.ellipse(cxCorner, cyCorner, 5.2, 3.2).fill({ color: PALETTE.hillsideSage, alpha: 0.46 });
+    rimG
+      .moveTo(cxCorner, cyCorner + 2)
+      .quadraticCurveTo(cxCorner + sgn * 1.5, cyCorner - 2.5, cxCorner + sgn * 3.8, cyCorner - 4.5)
+      .moveTo(cxCorner - sgn * 2, cyCorner + 2)
+      .quadraticCurveTo(cxCorner - sgn * 1, cyCorner - 2, cxCorner + sgn * 0.4, cyCorner - 5.2)
+      .stroke({ width: 1.35, color: 0x5c7c37, cap: 'round', alpha: 0.85 });
+  }
   root.addChild(rimG);
 
+  return bakeCraftContainer(renderer, root, size, size);
+}
+
+/**
+ * Bakes a concave inner-corner grass fillet & recessed earthen bevel lip (`64x64` logical)
+ * composited onto tilled soil tiles whenever two adjacent cardinal neighbors are tilled
+ * while their shared diagonal is grass (replaces hard 90-degree concave notches).
+ */
+function bakeSoilInnerCorner(
+  renderer: Renderer,
+  _washLib: SurfaceWashLibrary,
+  wet: boolean,
+  corner: InnerCornerDir,
+  variant: number
+): Texture {
+  const size = du(16); // 64
+  const seed = hashSeed(wet ? 'soil_wet_inner' : 'soil_dry_inner', corner, variant);
+  const rng = createSeededRng(seed);
+  const root = new Container();
+
+  const cornerX = corner === 'ne' || corner === 'se' ? size : 0;
+  const cornerY = corner === 'se' || corner === 'sw' ? size : 0;
+  const dirX = corner === 'ne' || corner === 'se' ? -1 : 1;
+  const dirY = corner === 'se' || corner === 'sw' ? -1 : 1;
+  const r = du(3.4); // ~13.6px rounded grass fillet radius
+
+  const toCanvas = (u: number, v: number): [number, number] => [
+    cornerX + dirX * u,
+    cornerY + dirY * v,
+  ];
+
+  // Smooth quarter-circle concave fillet polygon tucked into the diagonal corner
+  const filletPts: number[] = [cornerX, cornerY];
+  const steps = 8;
+  for (let i = 0; i <= steps; i++) {
+    const ang = (i / steps) * (Math.PI * 0.5);
+    const [px, py] = toCanvas(Math.cos(ang) * r, Math.sin(ang) * r);
+    filletPts.push(px, py);
+  }
+
+  const g = new Graphics();
+
+  // Recessed earthen lip shadow hugging the inner grass curve
+  const lipPts: number[] = [cornerX, cornerY];
+  const lipR = r + 3.2;
+  for (let i = 0; i <= steps; i++) {
+    const ang = (i / steps) * (Math.PI * 0.5);
+    const [px, py] = toCanvas(Math.cos(ang) * lipR, Math.sin(ang) * lipR);
+    lipPts.push(px, py);
+  }
+  const isNorth = corner === 'nw' || corner === 'ne';
+  g.poly(lipPts, true).fill({
+    color: wet ? 0x2e1c11 : 0x5c3c24,
+    alpha: isNorth ? 0.34 : 0.22,
+  });
+
+  // Meadow grass rounded fillet filling the concave 90-degree notch
+  g.poly(filletPts, true).fill(PALETTE.hillsideSage);
+
+  // Curved earthen rim edge tracing only the interior arc
+  for (let i = 0; i <= steps; i++) {
+    const ang = (i / steps) * (Math.PI * 0.5);
+    const [px, py] = toCanvas(Math.cos(ang) * r, Math.sin(ang) * r);
+    if (i === 0) g.moveTo(px, py);
+    else g.lineTo(px, py);
+  }
+  g.stroke({
+    width: 1.8,
+    color: wet ? 0x3b2213 : 0x6f4729,
+    alpha: 0.72,
+    cap: 'round',
+    join: 'round',
+  });
+
+  // Two soft overlapping grass blades emerging from the rounded cove
+  for (let i = 0; i < 2; i++) {
+    const [bx, by] = toCanvas(2.4 + i * 3.8, 3.0 + (1 - i) * 3.4);
+    const h = 5.0 + rng() * 2.8;
+    g.moveTo(bx, by)
+      .quadraticCurveTo(bx + dirX * 1.6, by - h * 0.6, bx + dirX * 3.2, by - h)
+      .stroke({ width: 1.35, color: i === 0 ? 0x5d7e38 : 0x739947, cap: 'round', alpha: 0.86 });
+  }
+
+  root.addChild(g);
   return bakeCraftContainer(renderer, root, size, size);
 }
 
@@ -323,6 +427,233 @@ function bakeSoilWetBleed(
 
   root.addChild(g, washGroup);
   return bakeCraftContainer(renderer, root, size, size);
+}
+
+/**
+ * Generates a seamless 256x256 tileable world-space mottled earthen wash texture
+ * (`addressMode = 'repeat'`) projected continuously across contiguous tilled soil plots
+ * so garden beds read as one uninterrupted stretch of earth with zero 64x64 tile seams.
+ */
+function createSoilSurfaceWashTexture(): Texture {
+  const size = 256;
+  if (typeof document === 'undefined') return Texture.WHITE;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return Texture.WHITE;
+
+  ctx.clearRect(0, 0, size, size);
+  const rng = createSeededRng(hashSeed('soil_world_wash_v1', 0x7b2e19a3));
+
+  const drawWrappedEllipse = (
+    cx: number,
+    cy: number,
+    rx: number,
+    ry: number,
+    rot: number,
+    fillStyle: string
+  ) => {
+    ctx.fillStyle = fillStyle;
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        const x = cx + ox;
+        const y = cy + oy;
+        if (x + rx < -4 || x - rx > size + 4 || y + ry < -4 || y - ry > size + 4) continue;
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(rot);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+  };
+
+  // Broad painterly loam/clay moisture blotches spanning multiple tiles seamlessly
+  for (let i = 0; i < 42; i++) {
+    const cx = rng() * size;
+    const cy = rng() * size;
+    const rx = 20 + rng() * 36;
+    const ry = 14 + rng() * 26;
+    const rot = rng() * Math.PI;
+    const warm = i % 2 === 0;
+    const col = warm
+      ? `rgba(196, 144, 96, ${(0.08 + rng() * 0.08).toFixed(3)})`
+      : `rgba(88, 52, 28, ${(0.08 + rng() * 0.09).toFixed(3)})`;
+    drawWrappedEllipse(cx, cy, rx, ry, rot, col);
+  }
+
+  // Medium organic earthen clumps & mineral grain flecks
+  for (let i = 0; i < 110; i++) {
+    const cx = rng() * size;
+    const cy = rng() * size;
+    const rx = 3 + rng() * 9;
+    const ry = 2 + rng() * 6;
+    const rot = rng() * Math.PI;
+    const dark = i % 3 !== 0;
+    const col = dark
+      ? `rgba(68, 39, 20, ${(0.07 + rng() * 0.08).toFixed(3)})`
+      : `rgba(218, 174, 126, ${(0.07 + rng() * 0.07).toFixed(3)})`;
+    drawWrappedEllipse(cx, cy, rx, ry, rot, col);
+  }
+
+  const tex = Texture.from(canvas);
+  tex.source.addressMode = 'repeat';
+  return tex;
+}
+
+/**
+ * Bakes a 4-bit cardinal connected organic watered-soil overlay on a padded `96x96` (`24x24 du`,
+ * `pad = 4 du = 16 px`) canvas.
+ * - Connected watered sides lock flush to `[pad..pad+64]` with zero seam so adjacent watered tiles merge.
+ * - Exposed sides bordering dry soil use a seeded, irregular organic wet contour plus a soft
+ *   feathered damp darkening halo bleeding `2-4 du` across the boundary onto neighboring dry dirt.
+ */
+function bakeConnectedWetSoilOverlay(renderer: Renderer, wetMask: number): Texture {
+  const tileSize = du(16); // 64
+  const pad = du(4); // 16 px bleed margin for 2-4 du organic damp halo
+  const canvasSize = tileSize + pad * 2; // 96
+  const seed = hashSeed('soil_wet_organic_ctm', wetMask);
+  const rng = createSeededRng(seed);
+  const root = new Container();
+
+  const expN = isEdgeExposed(wetMask, BIT_N);
+  const expE = isEdgeExposed(wetMask, BIT_E);
+  const expS = isEdgeExposed(wetMask, BIT_S);
+  const expW = isEdgeExposed(wetMask, BIT_W);
+
+  const buildWetContour = (expandPx: number, jitterAmp: number, salt: number): number[] => {
+    const localRng = createSeededRng(seed + salt);
+    // Exposed edges sit slightly irregular around the tile border; connected edges lock flush to pad..pad+64
+    const x0 = expW ? pad + du(0.45) - expandPx : pad;
+    const y0 = expN ? pad + du(0.45) - expandPx : pad;
+    const x1 = expE ? pad + tileSize - du(0.45) + expandPx : pad + tileSize;
+    const y1 = expS ? pad + tileSize - du(0.45) + expandPx : pad + tileSize;
+
+    const rBase = du(3.6) + expandPx * 0.45;
+    const rTL = expN && expW ? rBase : 0;
+    const rTR = expN && expE ? rBase : 0;
+    const rBR = expS && expE ? rBase : 0;
+    const rBL = expS && expW ? rBase : 0;
+
+    const pts: number[] = [];
+    const pushCorner = (cx: number, cy: number, rad: number, a0: number, a1: number) => {
+      if (rad <= 0.5) {
+        pts.push(cx, cy);
+        return;
+      }
+      const steps = 6;
+      for (let i = 0; i <= steps; i++) {
+        const a = a0 + ((a1 - a0) * i) / steps;
+        const mod = 1 + (localRng() * 2 - 1) * 0.14;
+        pts.push(cx + Math.cos(a) * rad * mod, cy + Math.sin(a) * rad * mod);
+      }
+    };
+
+    const wave = (t: number) => {
+      const env = 0.35 + 0.65 * Math.sin(t * Math.PI);
+      return (localRng() * 2 - 1) * jitterAmp * env;
+    };
+
+    // Top-left -> North edge
+    pushCorner(x0 + rTL, y0 + rTL, rTL, Math.PI, Math.PI * 1.5);
+    if (expN) {
+      const segs = 6;
+      for (let i = 1; i < segs; i++) {
+        const t = i / segs;
+        const x = x0 + rTL + (x1 - rTR - (x0 + rTL)) * t;
+        pts.push(x, y0 + wave(t));
+      }
+    }
+    // Top-right -> East edge
+    pushCorner(x1 - rTR, y0 + rTR, rTR, Math.PI * 1.5, Math.PI * 2);
+    if (expE) {
+      const segs = 6;
+      for (let i = 1; i < segs; i++) {
+        const t = i / segs;
+        const y = y0 + rTR + (y1 - rBR - (y0 + rTR)) * t;
+        pts.push(x1 + wave(t), y);
+      }
+    }
+    // Bottom-right -> South edge
+    pushCorner(x1 - rBR, y1 - rBR, rBR, 0, Math.PI * 0.5);
+    if (expS) {
+      const segs = 6;
+      for (let i = 1; i < segs; i++) {
+        const t = i / segs;
+        const x = x1 - rBR - (x1 - rBR - (x0 + rBL)) * t;
+        pts.push(x, y1 + wave(t));
+      }
+    }
+    // Bottom-left -> West edge
+    pushCorner(x0 + rBL, y1 - rBL, rBL, Math.PI * 0.5, Math.PI);
+    if (expW) {
+      const segs = 6;
+      for (let i = 1; i < segs; i++) {
+        const t = i / segs;
+        const y = y1 - rBL - (y1 - rBL - (y0 + rTL)) * t;
+        pts.push(x0 + wave(t), y);
+      }
+    }
+
+    return pts;
+  };
+
+  // 1. Feathered damp darkening halo bleeding 2-4 du (8..15 px) onto neighboring dry tilled soil
+  const haloG = new Graphics();
+  const haloTiers: Array<{ expand: number; alpha: number; jitter: number; salt: number }> = [
+    { expand: du(3.4), alpha: 0.11, jitter: du(1.5), salt: 11 },
+    { expand: du(2.3), alpha: 0.17, jitter: du(1.35), salt: 23 },
+    { expand: du(1.2), alpha: 0.25, jitter: du(1.15), salt: 37 },
+  ];
+  for (const tier of haloTiers) {
+    const haloPts = buildWetContour(tier.expand, tier.jitter, tier.salt);
+    haloG.poly(haloPts, true).fill({ color: 0x472a16, alpha: tier.alpha });
+  }
+  root.addChild(haloG);
+
+  // 2. Main organic soaked wet soil body
+  const corePts = buildWetContour(0, du(1.25), 53);
+  const coreG = new Graphics();
+  coreG.poly(corePts, true).fill({ color: PALETTE.soilWet, alpha: 0.94 });
+  root.addChild(coreG);
+
+  // 3. Clipped soaked furrows & damp sheen inside the organic wet contour
+  const clipped = new Container();
+  const maskG = new Graphics();
+  maskG.poly(corePts, true).fill(0xffffff);
+  clipped.addChild(maskG);
+  clipped.mask = maskG;
+
+  const detailG = new Graphics();
+  const furrowYs = [du(2.9), du(6.35), du(9.8), du(13.25)];
+  const furrowWaves = [0.45, -0.35, 0.4, -0.42];
+  for (let row = 0; row < furrowYs.length; row++) {
+    const fy = pad + furrowYs[row];
+    const wave = furrowWaves[row];
+    detailG
+      .moveTo(pad - 4, fy)
+      .quadraticCurveTo(pad + tileSize * 0.5, fy + wave, pad + tileSize + 4, fy)
+      .stroke({ width: 3.1, color: 0x351e10, alpha: 0.72, cap: 'round' });
+    detailG
+      .moveTo(pad - 4, fy - 2.2)
+      .quadraticCurveTo(pad + tileSize * 0.5, fy - 2.2 + wave * 0.7, pad + tileSize + 4, fy - 2.2)
+      .stroke({ width: 1.4, color: 0x82573a, alpha: 0.44, cap: 'round' });
+  }
+
+  // Subtle wet moisture glint streaks tucked inside center
+  for (let i = 0; i < 3; i++) {
+    const sx = pad + 14 + rng() * 36;
+    const sy = pad + 12 + rng() * 40;
+    detailG.ellipse(sx, sy, 4.5 + rng() * 3.5, 1.45).fill({ color: 0xc2946e, alpha: 0.24 });
+  }
+
+  clipped.addChild(detailG);
+  root.addChild(clipped);
+
+  return bakeCraftContainer(renderer, root, canvasSize, canvasSize);
 }
 
 /**
@@ -1172,20 +1503,33 @@ export function compileTerrainCategory(
 ): TerrainTextures {
   const soil_dry_masks: Texture[] = [];
   const soil_wet_masks: Texture[] = [];
+  const soil_wet_overlay_masks: Texture[] = [];
   const stone_path_masks: Texture[] = [];
 
   for (let mask = 0; mask < CARDINAL_MASK_COUNT; mask++) {
     soil_dry_masks.push(bakeConnectedSoilTile(renderer, washLib, false, mask, 0));
     soil_wet_masks.push(bakeConnectedSoilTile(renderer, washLib, true, mask, 0));
+    soil_wet_overlay_masks.push(bakeConnectedWetSoilOverlay(renderer, mask));
     stone_path_masks.push(bakeConnectedStonePath(renderer, washLib, mask, 0));
   }
+  const soil_surface_wash = createSoilSurfaceWashTexture();
 
   // 8-bit diagonal inner-corner infill clusters (2 seeded variants per corner)
   const stone_path_inner_corner = {} as Record<InnerCornerDir, Texture[]>;
+  const soil_dry_inner_corner = {} as Record<InnerCornerDir, Texture[]>;
+  const soil_wet_inner_corner = {} as Record<InnerCornerDir, Texture[]>;
   for (const corner of INNER_CORNER_DIRS) {
     stone_path_inner_corner[corner] = [
       bakeStonePathInnerCorner(renderer, washLib, corner, 0),
       bakeStonePathInnerCorner(renderer, washLib, corner, 1),
+    ];
+    soil_dry_inner_corner[corner] = [
+      bakeSoilInnerCorner(renderer, washLib, false, corner, 0),
+      bakeSoilInnerCorner(renderer, washLib, false, corner, 1),
+    ];
+    soil_wet_inner_corner[corner] = [
+      bakeSoilInnerCorner(renderer, washLib, true, corner, 0),
+      bakeSoilInnerCorner(renderer, washLib, true, corner, 1),
     ];
   }
 
@@ -1247,6 +1591,10 @@ export function compileTerrainCategory(
     soil_wet_2: bakeConnectedSoilTile(renderer, washLib, true, 0, 2),
     soil_dry_masks,
     soil_wet_masks,
+    soil_wet_overlay_masks,
+    soil_surface_wash,
+    soil_dry_inner_corner,
+    soil_wet_inner_corner,
     soil_wet_bleed,
 
     stone_path: stone_path_masks[0],

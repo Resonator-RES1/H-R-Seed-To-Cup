@@ -14,26 +14,28 @@ import {
   getNextSeason,
 } from '../engine/worldConfig';
 import { useGameStore } from '../state/gameStore';
+import { CabinIcon, MoonRestIcon } from './MenuIcons';
+import { ModalFrame } from './ModalFrame';
 import { CoffeeCupIcon, WeatherIcon } from './ToolIcons';
 
 const WEATHER_COPY: Record<
   WeatherType,
-  { forecastTitle: string; hint: string; badgeBg: string }
+  { forecastTitle: string; hint: string; surfaceBg: string }
 > = {
   sunny: {
-    forecastTitle: 'SUNNY FORECAST',
+    forecastTitle: 'Sunny Forecast',
     hint: 'Crisp highland sun · Normal watering and 2-day sun-drying.',
-    badgeBg: 'bg-[#F8E2A8]',
+    surfaceBg: 'bg-[#F8E7BA]',
   },
   misty: {
-    forecastTitle: 'MISTY FORECAST',
-    hint: 'Cozy highland morning mist · Normal watering and sun-drying.',
-    badgeBg: 'bg-[#E5E2D8]',
+    forecastTitle: 'Misty Forecast',
+    hint: 'Cozy morning mist across the ridge · Normal watering and drying.',
+    surfaceBg: 'bg-[#E7E3D7]',
   },
   rainy: {
-    forecastTitle: 'RAINY FORECAST',
-    hint: 'ALL SOIL AUTO-WATERED AT 08:00 AM · Uncovered drying pauses in rain!',
-    badgeBg: 'bg-[#C7DFEE]',
+    forecastTitle: 'Rainy Forecast',
+    hint: 'All soil auto-watered at 08:00 AM · Uncovered drying pauses.',
+    surfaceBg: 'bg-[#CDE3F1]',
   },
 };
 
@@ -106,180 +108,151 @@ export function CabinModal() {
   const tomorrowInfo = WEATHER_COPY[tomorrowWeather];
   const tomorrowHint =
     tomorrowWeather === 'sunny' && nextSeason === 'summer'
-      ? 'Bright Summer sun · Outdoor Drying Racks cure in just 1 Sunny day!'
+      ? 'Bright Summer sun · Outdoor Drying Racks cure in 1 Sunny day.'
       : tomorrowInfo.hint;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="cabin-modal-title"
-      data-testid="cabin-modal"
-      className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-[#2B1B17]/55 p-3 sm:p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          setSleepModalOpen(false);
-        }
-      }}
+    <ModalFrame
+      titleId="cabin-modal-title"
+      title="Farm Cabin"
+      subtitle={`${formatSeasonName(season)} · Day ${seasonDay} · Energy ${Math.round(energy)}/${maxEnergy}`}
+      icon={<CabinIcon className="h-6 w-6" />}
+      dialogTestId="cabin-modal"
+      maxWidthClass="max-w-md"
+      closeLabel="Close Cabin Menu"
+      onClose={() => setSleepModalOpen(false)}
     >
-      <div className="journal-sheet w-full max-w-md rounded-2xl p-5 text-[#2B1B17] sm:p-6">
-        {/* Header */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <CoffeeCupIcon className="h-7 w-7 shrink-0" />
-            <div>
-              <h2 id="cabin-modal-title" className="font-display text-2xl font-extrabold">
-                FARM CABIN
-              </h2>
-              <p className="font-mono-num text-xs font-bold text-[#5C4234]">
-                {formatSeasonName(season)} · Day {seasonDay} · Energy {Math.round(energy)}/
-                {maxEnergy}
-              </p>
+      {/* Brew a Cup section */}
+      <section aria-label="Brew a Cup" className="flex flex-col gap-2.5">
+        <button
+          type="button"
+          disabled={!activeRoastId}
+          data-testid="cabin-brew-btn"
+          onClick={() => {
+            if (activeRoastId) brewCup(activeRoastId);
+          }}
+          className="terracotta-btn flex w-full cursor-pointer items-center justify-center gap-3 rounded-xl px-4 py-3 text-left disabled:cursor-not-allowed disabled:opacity-45"
+        >
+          <CoffeeCupIcon className="h-6 w-6 shrink-0" />
+          <div className="min-w-0">
+            <div className="font-display text-base font-bold leading-tight">Brew a Cup</div>
+            <div className="mt-0.5 text-xs font-semibold text-[#FBF1DE]/95">
+              1 kg roasted · +{BREW_ENERGY_RESTORE} Energy &amp; +25% Speed (2h)
             </div>
           </div>
-          <button
-            type="button"
-            aria-label="Close Cabin Menu"
-            onClick={() => setSleepModalOpen(false)}
-            className="journal-btn flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-base font-extrabold"
-          >
-            ✕
-          </button>
-        </div>
+        </button>
 
-        {/* OPTION 1: BREW A CUP (Mid-day Energy & +25% Speed Buff) */}
-        <div className="mt-4 rounded-xl border-2 border-[#2B1B17] bg-[#F5E8CE] p-3">
-          <button
-            type="button"
-            disabled={!activeRoastId}
-            data-testid="cabin-brew-btn"
-            onClick={() => {
-              if (activeRoastId) brewCup(activeRoastId);
-            }}
-            className="terracotta-btn flex w-full cursor-pointer flex-col items-center justify-center rounded-xl px-4 py-3 text-center disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            <span className="font-display text-base font-extrabold">☕ Brew a Cup</span>
-            <span className="mt-0.5 text-xs font-bold text-[#FBF1DE]/95">
-              Uses 1 kg Roasted → +{BREW_ENERGY_RESTORE} Energy &amp; +25% Speed Buff (2h)
-            </span>
-          </button>
-
-          {availableRoasted.length > 0 ? (
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 text-[11px] font-bold text-[#5B4136]">
-              <span>Using:</span>
-              <div className="flex flex-wrap gap-1">
-                {availableRoasted.map((r) => (
-                  <button
-                    key={r.id}
-                    type="button"
-                    onClick={() => setSelectedRoast(r.id)}
-                    className={`cursor-pointer rounded-md border border-[#2B1B17] px-2 py-0.5 text-[10px] font-extrabold ${
-                      activeRoastId === r.id
-                        ? 'bg-[#C4512D] text-[#FBF1DE]'
-                        : 'bg-[#FBF1DE] text-[#2B1B17]'
-                    }`}
-                  >
-                    {r.def.shortName} ({r.qty} kg)
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <p className="mt-2 text-center text-[11px] font-bold text-[#8B3A22]">
-              No roasted coffee in Backpack ({totalRoastedKg} kg). Roast green beans at the Drum
-              Roaster first!
-            </p>
-          )}
-        </div>
-
-        {/* OPTION 2: SLEEP & ADVANCE DAY + TOMORROW'S FORECAST */}
-        <div className="mt-3.5 rounded-xl border-2 border-[#2B1B17] bg-[#F5E8CE] p-3">
-          <div
-            data-testid="sleep-tomorrow-forecast"
-            className={`rounded-xl border-2 border-[#2B1B17] p-3 ${tomorrowInfo.badgeBg}`}
-          >
-            <div className="text-[10px] font-extrabold tracking-widest text-[#5B4136] uppercase">
-              Tomorrow&apos;s Forecast · {formatSeasonName(nextSeason)} Day {nextSeasonDay}
-            </div>
-            <div className="mt-1 flex items-center gap-2.5">
-              <WeatherIcon weather={tomorrowWeather} className="h-8 w-8 shrink-0" />
-              <div>
-                <div className="font-display text-sm font-extrabold text-[#2B1B17]">
-                  {tomorrowInfo.forecastTitle}
-                </div>
-                <p className="text-[11px] font-bold text-[#3E2C24]">{tomorrowHint}</p>
-              </div>
+        {availableRoasted.length > 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] font-bold text-[#5C4234]">
+            <span>Choose roast:</span>
+            <div className="flex flex-wrap gap-1.5">
+              {availableRoasted.map((r) => (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => setSelectedRoast(r.id)}
+                  className={`cursor-pointer rounded-lg border px-2.5 py-1 text-[11px] font-extrabold transition-colors ${
+                    activeRoastId === r.id
+                      ? 'border-[#2B1B17] bg-[#C4512D] text-[#FBF1DE]'
+                      : 'border-[#2B1B17]/35 bg-[#FFF9ED] text-[#2B1B17] hover:bg-white'
+                  }`}
+                >
+                  {r.def.shortName} · {r.qty} kg
+                </button>
+              ))}
             </div>
           </div>
+        ) : (
+          <p className="text-center text-xs font-semibold text-[#8B3A22]">
+            No roasted coffee in your bag ({totalRoastedKg} kg). Roast green beans at the Drum
+            Roaster first.
+          </p>
+        )}
+      </section>
 
-          <div className="mt-2.5 grid grid-cols-3 gap-2 text-center">
-            <div className="rounded-lg border border-[#2B1B17] bg-[#FBF1DE] p-1.5">
-              <div className="text-[10px] font-bold text-[#5B4136]">Watered</div>
-              <div className="text-xs font-extrabold tabular-nums text-[#1C5D49]">
-                {wateredAdvancingCount > 0
-                  ? `+${wateredAdvancingCount} stage`
-                  : `${wateredGrowingCount} +1d`}
-              </div>
+      <div className="journal-divider my-4" />
+
+      {/* Tomorrow's Forecast & Sleep */}
+      <section aria-label="Sleep and Tomorrow Forecast" className="flex flex-col gap-3">
+        <div
+          data-testid="sleep-tomorrow-forecast"
+          className={`flex items-center gap-3 rounded-xl px-3.5 py-3 ${tomorrowInfo.surfaceBg}`}
+        >
+          <WeatherIcon weather={tomorrowWeather} className="h-9 w-9 shrink-0" />
+          <div className="min-w-0">
+            <div className="text-[11px] font-bold text-[#5C4234]">
+              Tomorrow · {formatSeasonName(nextSeason)} Day {nextSeasonDay}
             </div>
-            <div className="rounded-lg border border-[#2B1B17] bg-[#FBF1DE] p-1.5">
-              <div className="text-[10px] font-bold text-[#5B4136]">Energy</div>
-              <div className="text-xs font-extrabold tabular-nums text-[#C4512D]">
-                {maxEnergy}/{maxEnergy}
-              </div>
+            <div className="font-display text-sm font-bold text-[#2B1B17]">
+              {tomorrowInfo.forecastTitle}
             </div>
-            <div className="rounded-lg border border-[#2B1B17] bg-[#FBF1DE] p-1.5">
-              <div className="text-[10px] font-bold text-[#5B4136]">Save</div>
-              <div className="text-xs font-extrabold text-[#1C5D49]">Auto-Save</div>
+            <p className="text-xs font-semibold text-[#4A352A]">{tomorrowHint}</p>
+          </div>
+        </div>
+
+        {/* Unboxed hairline summary strip */}
+        <div className="grid grid-cols-3 divide-x divide-[#D7C2A0]/80 py-1 text-center">
+          <div className="px-2">
+            <div className="text-[11px] font-semibold text-[#5C4234]">Watered</div>
+            <div className="font-mono-num text-sm font-bold text-[#1C5D49]">
+              {wateredAdvancingCount > 0
+                ? `+${wateredAdvancingCount} stage`
+                : `${wateredGrowingCount} +1d`}
             </div>
           </div>
-
-          {activeDryingRacks.length > 0 && (
-            <div
-              className={`mt-2.5 rounded-lg border border-[#2B1B17] px-2.5 py-1.5 text-[11px] font-extrabold ${
-                dryingPausedToday
-                  ? 'bg-[#FCEAD5] text-[#8E3B1F]'
-                  : 'bg-[#EBF5E5] text-[#1C5D49]'
-              }`}
-            >
-              {dryingPausedToday
-                ? `Drying paused in rain (${totalDryingKg} kg) — buy Covered Drying Shed!`
-                : finishingTomorrowKg > 0
-                  ? `${finishingTomorrowKg} kg finishes curing into Green Beans tomorrow!`
-                  : `${totalDryingKg} kg curing across ${activeDryingRacks.length} rack${
-                      activeDryingRacks.length === 1 ? '' : 's'
-                    }.`}
+          <div className="px-2">
+            <div className="text-[11px] font-semibold text-[#5C4234]">Restored</div>
+            <div className="font-mono-num text-sm font-bold text-[#C4512D]">
+              {maxEnergy}/{maxEnergy}
             </div>
-          )}
-
-          {ripeBushesCount > 0 && (
-            <p className="mt-2 text-[11px] font-bold text-[#6E4730]">
-              Tip: {ripeBushesCount} coffee bush{ripeBushesCount === 1 ? '' : 'es'} ready to harvest.
-            </p>
-          )}
-
-          <button
-            type="button"
-            data-testid="sleep-confirm-btn"
-            onClick={() => sleepNextDay()}
-            className="journal-btn mt-3 flex w-full cursor-pointer flex-col items-center justify-center rounded-xl px-4 py-2.5 text-center"
-          >
-            <span className="font-display text-base font-extrabold">
-              zz Sleep &amp; Advance Day
-            </span>
-            <span className="text-[11px] font-bold text-[#5B4136]">
-              Restores {maxEnergy} Energy · Auto-Saves Farm · Fresh Café Orders
-            </span>
-          </button>
+          </div>
+          <div className="px-2">
+            <div className="text-[11px] font-semibold text-[#5C4234]">Save</div>
+            <div className="text-sm font-bold text-[#1C5D49]">Auto-Save</div>
+          </div>
         </div>
+
+        {activeDryingRacks.length > 0 && (
+          <p
+            className={`rounded-lg px-3 py-2 text-xs font-bold ${
+              dryingPausedToday
+                ? 'bg-[#FCEAD5] text-[#8E3B1F]'
+                : 'bg-[#E6F1DD] text-[#1C5D49]'
+            }`}
+          >
+            {dryingPausedToday
+              ? `Drying paused in rain (${totalDryingKg} kg) — buy the Covered Drying Shed.`
+              : finishingTomorrowKg > 0
+                ? `${finishingTomorrowKg} kg finishes curing into Green Beans tomorrow.`
+                : `${totalDryingKg} kg curing across ${activeDryingRacks.length} rack${
+                    activeDryingRacks.length === 1 ? '' : 's'
+                  }.`}
+          </p>
+        )}
+
+        {ripeBushesCount > 0 && (
+          <p className="text-center text-xs font-semibold text-[#6E4730]">
+            {ripeBushesCount} coffee bush{ripeBushesCount === 1 ? '' : 'es'} ready to harvest outside.
+          </p>
+        )}
 
         <button
           type="button"
-          onClick={() => setSleepModalOpen(false)}
-          className="mt-3 w-full cursor-pointer py-1 text-center text-xs font-extrabold text-[#5B4136] hover:text-[#2B1B17]"
+          data-testid="sleep-confirm-btn"
+          onClick={() => sleepNextDay()}
+          className="journal-btn flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2.5 rounded-xl px-4 py-2.5 text-left"
         >
-          [ Close ]
+          <MoonRestIcon className="h-5 w-5 shrink-0" />
+          <div>
+            <div className="font-display text-base font-bold leading-tight text-[#2B1B17]">
+              Sleep &amp; Advance Day
+            </div>
+            <div className="text-[11px] font-semibold text-[#5C4234]">
+              Full energy · Auto-saves farm · Fresh café orders
+            </div>
+          </div>
         </button>
-      </div>
-    </div>
+      </section>
+    </ModalFrame>
   );
 }
