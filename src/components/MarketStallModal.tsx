@@ -1,5 +1,5 @@
 import React from 'react';
-import { getSlotItemCount } from '../data/items';
+import { getSlotItemCount, isRoastedCoffeeItem } from '../data/items';
 import {
   BOURBON_SPECIALTY_BONUS,
   REPUTATION_GAIN_SPECIALTY,
@@ -14,6 +14,7 @@ import {
   formatSeasonName,
   getReputationTier,
 } from '../engine/worldConfig';
+import { isRoastedPeakRested } from '../sim/freshness';
 import { useGameStore } from '../state/gameStore';
 import { MarketStallIcon } from './MenuIcons';
 import { ModalFrame } from './ModalFrame';
@@ -62,6 +63,14 @@ export function MarketStallModal() {
   const totalSpecialtyKg = (['arabica', 'bourbon', 'geisha'] as const).reduce((sum, v) => {
     const s = inventory.specialtyRoasted[v];
     return sum + s.light + s.medium + s.dark;
+  }, 0);
+
+  const peakRestedKg = backpackSlots.reduce((sum, slot) => {
+    if (!slot || !isRoastedCoffeeItem(slot.itemId)) return sum;
+    if (isRoastedPeakRested(slot.ageDays ?? 0, 'backpack', Boolean(slot.vacuumLocked))) {
+      return sum + slot.qty;
+    }
+    return sum;
   }, 0);
 
   return (
@@ -295,6 +304,11 @@ export function MarketStallModal() {
             {totalSpecialtyKg > 0 && (
               <div className="border-t border-[#E6D4B7] pt-1 text-[11px] text-[#8E650C]">
                 ★ Specialty Grade in Pack: {totalSpecialtyKg} kg (+40% payout · +2 Rep)
+              </div>
+            )}
+            {peakRestedKg > 0 && (
+              <div className="text-[11px] text-[#C4512D]">
+                ★ Peak Rested in Pack: {peakRestedKg} kg (+15% freshness bonus)
               </div>
             )}
           </div>

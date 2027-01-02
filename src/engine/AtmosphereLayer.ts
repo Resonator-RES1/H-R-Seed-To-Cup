@@ -57,7 +57,7 @@ interface AirMote {
   swayAmp: number;
   rotSpeed: number;
   baseScale: number;
-  kind: 'petal' | 'firefly' | 'leaf' | 'mist';
+  kind: 'petal' | 'firefly' | 'leaf' | 'mist' | 'pollen';
 }
 
 interface GlowAnchor {
@@ -125,6 +125,9 @@ export class AtmosphereLayer {
   private waterTiles: TileCenter[] = [];
   private cobbleTiles: TileCenter[] = [];
   private isFarmMap = true;
+  private isInterior = false;
+  private isGlasshouse = false;
+  private skylightOverlay = new Graphics();
 
   private viewW = 1280;
   private viewH = 720;
@@ -132,7 +135,7 @@ export class AtmosphereLayer {
   private worldH: number;
   private lastSunKey = '';
   private lastSeasonKey = '';
-  private lastMoteMode: 'petal' | 'firefly' | 'leaf' | 'mist' | '' = '';
+  private lastMoteMode: 'petal' | 'firefly' | 'leaf' | 'mist' | 'pollen' | '' = '';
   private rng: RngFn;
   private gradeBuf: SunTintGrade = {
     morningCoolAlpha: 0,
@@ -192,6 +195,7 @@ export class AtmosphereLayer {
     this.screenLayer.addChild(
       this.seasonOverlay,
       this.sunTintOverlay,
+      this.skylightOverlay,
       this.weatherOverlay,
       this.glowOverlayLayer,
       this.moteWorldLayer,
@@ -283,6 +287,11 @@ export class AtmosphereLayer {
     this.worldW = map.cols * TILE_SIZE;
     this.worldH = map.rows * TILE_SIZE;
     this.isFarmMap = map.id === 'hillside_farm';
+    this.isInterior = Boolean(map.isInterior);
+    this.isGlasshouse = Boolean(map.isGlasshouse);
+    this.lastSunKey = '';
+    this.lastSeasonKey = '';
+    this.skylightOverlay.clear();
 
     // Dispose previous map's glow sprites (shared `glow_warm` texture stays owned by registry)
     for (let i = 0; i < this.glowAnchors.length; i++) {
@@ -308,7 +317,32 @@ export class AtmosphereLayer {
       this.glowAnchors.push({ sprite: sp, x, y, baseScale, phase, kind });
     };
 
-    if (this.isFarmMap) {
+    if (this.isInterior) {
+      // Interior warm hearths & lantern pools
+      for (const bld of map.buildings) {
+        if (bld.prop === 'hearth_fireplace' || bld.prop === 'roastery_hearth') {
+          addGlow(
+            (bld.anchor.tx + 1) * TILE_SIZE,
+            (bld.anchor.ty + 0.75) * TILE_SIZE,
+            1.28,
+            0.7,
+            'roaster'
+          );
+        } else if (bld.prop === 'roaster') {
+          addGlow(
+            (bld.anchor.tx + 1) * TILE_SIZE,
+            (bld.anchor.ty + 0.6) * TILE_SIZE,
+            0.88,
+            1.9,
+            'roaster'
+          );
+        }
+      }
+      if (map.id === 'wet_mill_interior') {
+        addGlow(3.5 * TILE_SIZE, 2.2 * TILE_SIZE, 0.85, 0.3, 'cabin');
+        addGlow(10.5 * TILE_SIZE, 2.2 * TILE_SIZE, 0.85, 1.4, 'cabin');
+      }
+    } else if (this.isFarmMap) {
       const lm = getMapLandmarks(ACTIVE_MAP);
       addGlow(
         (lm.cabinDoor.tx + 0.5) * TILE_SIZE + 36,
@@ -483,9 +517,9 @@ export class AtmosphereLayer {
     this.drawWeatherAndRainRings(dt, clock, weather, minX, maxX, minY, maxY);
   }
 
-  /** Smooth 60 FPS drifting cloud shadows across terrain & rooftops (disabled in Rainy weather). */
+  /** Smooth 60 FPS drifting cloud shadows across terrain & rooftops (disabled indoors & in Rain). */
   private updateCloudShadows(dt: number, weather: WeatherType, reducedMotion: boolean): void {
-    const showClouds = weather !== 'rainy';
+    const showClouds = !this.isInterior && weather !== 'rainy';
     this.cloudShadowLayer.visible = showClouds;
     if (!showClouds) return;
 
@@ -541,33 +575,73 @@ export class AtmosphereLayer {
     maxY: number
   ): void {
     const grade = computeSunTintCurve(timeMinutes, this.gradeBuf);
-    const sunKey = `${Math.round(timeMinutes / 5)}:${weather}:${this.viewW}x${this.viewH}`;
+    const sunKey = `${this.isInterior ? 'I' : 'E'}:${this.isGlasshouse ? 'G' : 'N'}:${Math.round(timeMinutes / 5)}:${weather}:${this.viewW}x${this.viewH}`;
     if (sunKey !== this.lastSunKey) {
       this.lastSunKey = sunKey;
       this.sunTintOverlay.clear();
+      this.skylightOverlay.clear();
 
-      // Suppress sunny daylight washes slightly when raining so rain looks crisp & atmospheric
-      const sunMul = weather === 'rainy' ? 0.35 : weather === 'misty' ? 0.72 : 1.0;
+      if (this.isInterior && !this.isGlasshouse) {
+        // Warm cozy indoor lighting with gentle twilight dampening
+        this.sunTintOverlay
+          .rect(0, 0, this.viewW, this.viewH)
+          .fill({ color: 0xf4c88c, alpha: 0.055 });
+        if (grade.twilightAlpha > 0.01) {
+          this.sunTintOverlay
+            .rect(0, 0, this.viewW, this.viewH)
+            .fill({ color: 0x1b2438, alpha: grade.twilightAlpha * 0.45 });
+        }
+      } else {
+        // Suppress sunny daylight washes slightly when raining so rain looks crisp & atmospheric
+        const sunMul = weather === 'rainy' ? 0.35 : weather === 'misty' ? 0.72 : 1.0;
 
-      if (grade.morningCoolAlpha * sunMul > 0.004) {
-        this.sunTintOverlay
-          .rect(0, 0, this.viewW, this.viewH)
-          .fill({ color: 0x6f98c4, alpha: grade.morningCoolAlpha * sunMul });
-      }
-      if (grade.dayWarmAlpha * sunMul > 0.004) {
-        this.sunTintOverlay
-          .rect(0, 0, this.viewW, this.viewH)
-          .fill({ color: 0xfff3d4, alpha: grade.dayWarmAlpha * sunMul });
-      }
-      if (grade.goldenAlpha * sunMul > 0.004) {
-        this.sunTintOverlay
-          .rect(0, 0, this.viewW, this.viewH)
-          .fill({ color: 0xd97a38, alpha: grade.goldenAlpha * sunMul });
-      }
-      if (grade.twilightAlpha > 0.004) {
-        this.sunTintOverlay
-          .rect(0, 0, this.viewW, this.viewH)
-          .fill({ color: 0x1b2a47, alpha: grade.twilightAlpha });
+        if (grade.morningCoolAlpha * sunMul > 0.004) {
+          this.sunTintOverlay
+            .rect(0, 0, this.viewW, this.viewH)
+            .fill({ color: 0x6f98c4, alpha: grade.morningCoolAlpha * sunMul });
+        }
+        if (grade.dayWarmAlpha * sunMul > 0.004) {
+          this.sunTintOverlay
+            .rect(0, 0, this.viewW, this.viewH)
+            .fill({ color: 0xfff3d4, alpha: grade.dayWarmAlpha * sunMul });
+        }
+        if (grade.goldenAlpha * sunMul > 0.004) {
+          this.sunTintOverlay
+            .rect(0, 0, this.viewW, this.viewH)
+            .fill({ color: 0xd97a38, alpha: grade.goldenAlpha * sunMul });
+        }
+        if (grade.twilightAlpha > 0.004) {
+          this.sunTintOverlay
+            .rect(0, 0, this.viewW, this.viewH)
+            .fill({ color: 0x1b2a47, alpha: grade.twilightAlpha * (this.isGlasshouse ? 0.72 : 1) });
+        }
+
+        // Glasshouse diagonal sunlit skylight sunbeams (softened on rainy/dusk hours)
+        if (this.isGlasshouse) {
+          const beamStrength =
+            Math.max(0.18, 1 - grade.twilightAlpha * 2.2) * (weather === 'rainy' ? 0.45 : 1.0);
+          const beamAlpha = 0.095 * beamStrength;
+          const beamColor = grade.goldenAlpha > 0.04 ? 0xffe4a1 : 0xfff9db;
+          for (let i = 0; i < 4; i++) {
+            const bx = this.viewW * (0.14 + i * 0.24);
+            const bw = this.viewW * 0.11;
+            this.skylightOverlay
+              .poly(
+                [
+                  bx,
+                  0,
+                  bx + bw,
+                  0,
+                  bx + bw - this.viewH * 0.28,
+                  this.viewH,
+                  bx - this.viewH * 0.28,
+                  this.viewH,
+                ],
+                true
+              )
+              .fill({ color: beamColor, alpha: beamAlpha });
+          }
+        }
       }
     }
 
@@ -582,16 +656,21 @@ export class AtmosphereLayer {
         continue;
       }
 
+      // Stepped 8 FPS hearth flicker indoors, smooth flicker outdoors
+      const tFlicker = this.isInterior ? Math.floor(elapsed * 8) / 8 : elapsed;
       const flicker =
-        0.93 + Math.sin(elapsed * 4.9 + g.phase) * 0.045 + Math.cos(elapsed * 8.3 + g.phase) * 0.02;
+        0.92 + Math.sin(tFlicker * 4.9 + g.phase) * 0.05 + Math.cos(tFlicker * 8.3 + g.phase) * 0.025;
 
-      let base = Math.max(overcastBoost * 0.85, duskRamp * 0.88);
+      let base = this.isInterior
+        ? 0.56 + duskRamp * 0.26
+        : Math.max(overcastBoost * 0.85, duskRamp * 0.88);
       if (g.kind === 'porch') {
         base *= 0.72;
       } else if (g.kind === 'roaster') {
-        base = Math.max(roasterHeatLevel * 0.96, duskRamp * 0.62, overcastBoost * 0.45);
+        base = this.isInterior
+          ? Math.max(0.68, roasterHeatLevel * 0.96)
+          : Math.max(roasterHeatLevel * 0.96, duskRamp * 0.62, overcastBoost * 0.45);
       } else if (g.kind === 'bakery') {
-        // Bakery hearth window stays warmly inviting in crisp mornings too
         const morningBake = timeMinutes >= 6 * 60 && timeMinutes <= 11 * 60 ? 0.24 : 0;
         base = Math.max(base, morningBake);
       } else if (g.kind === 'cottage') {
@@ -608,11 +687,7 @@ export class AtmosphereLayer {
   }
 
   /**
-   * Pooled Seasonal & Misty Air Motes (max 24, viewport-culled, zero per-frame allocations):
-   *  - Misty weather (and future Winter hook): highland mist wisps
-   *  - Spring: drifting cherry petals & golden pollen
-   *  - Summer: dusk fireflies bobbing near stream tiles (gentle sunlit pollen earlier)
-   *  - Autumn: drifting russet & gold leaves
+   * Pooled Seasonal, Misty & Glasshouse Golden Pollen Air Motes (max 24, zero allocations).
    */
   private updateSeasonalMotes(
     dt: number,
@@ -625,16 +700,23 @@ export class AtmosphereLayer {
     minY: number,
     maxY: number
   ): void {
-    // Rainy weather hides light pollen/petals/leaves so rain streaks stay crisp
-    if (weather === 'rainy') {
+    // Standard opaque interiors suppress outdoor air motes completely
+    if (this.isInterior && !this.isGlasshouse) {
+      this.moteWorldLayer.visible = false;
+      return;
+    }
+
+    // Rainy weather hides outdoor petals/leaves, but Glasshouse keeps calm indoor golden pollen
+    if (weather === 'rainy' && !this.isGlasshouse) {
       this.moteWorldLayer.visible = false;
       return;
     }
 
     const isWinterReady = (season as string) === 'winter';
     const isSummerDusk = season === 'summer' && timeMinutes >= 17 * 60;
-    const mode: 'petal' | 'firefly' | 'leaf' | 'mist' =
-      weather === 'misty' || isWinterReady
+    const mode: 'petal' | 'firefly' | 'leaf' | 'mist' | 'pollen' = this.isGlasshouse
+      ? 'pollen'
+      : weather === 'misty' || isWinterReady
         ? 'mist'
         : season === 'autumn'
           ? 'leaf'
@@ -655,7 +737,14 @@ export class AtmosphereLayer {
         m.kind = mode;
         m.sprite.blendMode = mode === 'firefly' ? 'add' : 'normal';
         m.sprite.rotation = 0;
-        if (mode === 'mist') {
+        if (mode === 'pollen') {
+          m.sprite.texture = this.registry.particle_firefly;
+          m.sprite.tint = 0xffeaa3;
+          m.sprite.blendMode = 'add';
+          m.baseScale = 0.36 + this.rng() * 0.28;
+          m.vx = -4 - this.rng() * 6;
+          m.vy = 5 + this.rng() * 7;
+        } else if (mode === 'mist') {
           m.sprite.texture = this.registry.particle_mist;
           m.sprite.tint = 0xffffff;
           m.baseScale = 1.15 + this.rng() * 0.9;
@@ -735,7 +824,7 @@ export class AtmosphereLayer {
         continue;
       }
 
-      // Drifting Spring petals, Autumn leaves, and Misty wisps wrapped strictly to camera viewport
+      // Drifting Spring petals, Autumn leaves, Misty wisps & Glasshouse golden pollen
       m.x += (m.vx + Math.sin(tEnv * 1.4 + m.phase) * m.swayAmp) * speedMul * dt;
       m.y += m.vy * speedMul * dt;
 
@@ -750,7 +839,9 @@ export class AtmosphereLayer {
 
       m.sprite.visible = true;
       m.sprite.position.set(m.x, m.y);
-      if (mode === 'mist') {
+      if (mode === 'pollen') {
+        m.sprite.alpha = 0.34 + Math.sin(tEnv * 1.8 + m.phase) * 0.22;
+      } else if (mode === 'mist') {
         m.sprite.alpha = 0.22 + Math.sin(tEnv * 0.9 + m.phase) * 0.08;
       } else {
         m.sprite.alpha = mode === 'leaf' ? 0.84 : 0.76;
@@ -763,7 +854,7 @@ export class AtmosphereLayer {
 
   /**
    * Draws rain streaks / misty horizon bands plus 6 FPS (`waterStep`) pooled expanding splash rings
-   * targeted strictly onto visible stream tiles and Market Square cobblestones.
+   * targeted strictly onto visible stream tiles and Market Square cobblestones (suppressed indoors).
    */
   private drawWeatherAndRainRings(
     dt: number,
@@ -777,7 +868,7 @@ export class AtmosphereLayer {
     const overlay = this.weatherOverlay;
     overlay.clear();
 
-    if (weather === 'sunny') {
+    if (this.isInterior || weather === 'sunny') {
       this.rainRippleLayer.clear();
       return;
     }

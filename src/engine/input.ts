@@ -17,6 +17,7 @@ export type InputAction =
   | 'CYCLE_HOTBAR_ROW'
   | 'CYCLE_SEED'
   | 'TOGGLE_MUTE'
+  | 'TOGGLE_MAP'
   | 'SELECT_HOTBAR_1'
   | 'SELECT_HOTBAR_2'
   | 'SELECT_HOTBAR_3'
@@ -28,7 +29,8 @@ export type InputAction =
   | 'SELECT_HOTBAR_9'
   | 'SELECT_HOTBAR_10'
   | 'ZOOM_IN'
-  | 'ZOOM_OUT';
+  | 'ZOOM_OUT'
+  | 'TOGGLE_DEV_TUNING';
 
 const KEY_CODE_TO_ACTION: Readonly<Record<string, InputAction>> = {
   KeyW: 'MOVE_UP',
@@ -48,7 +50,7 @@ const KEY_CODE_TO_ACTION: Readonly<Record<string, InputAction>> = {
   KeyB: 'TOGGLE_BACKPACK',
   Tab: 'CYCLE_HOTBAR_ROW',
   KeyQ: 'CYCLE_SEED',
-  KeyM: 'TOGGLE_MUTE',
+  KeyM: 'TOGGLE_MAP',
   Digit1: 'SELECT_HOTBAR_1',
   Digit2: 'SELECT_HOTBAR_2',
   Digit3: 'SELECT_HOTBAR_3',
@@ -63,6 +65,7 @@ const KEY_CODE_TO_ACTION: Readonly<Record<string, InputAction>> = {
   NumpadAdd: 'ZOOM_IN',
   Minus: 'ZOOM_OUT',
   NumpadSubtract: 'ZOOM_OUT',
+  F9: 'TOGGLE_DEV_TUNING',
 };
 
 const HOTBAR_ACTION_INDEX: Readonly<Partial<Record<InputAction, number>>> = {
@@ -79,7 +82,8 @@ const HOTBAR_ACTION_INDEX: Readonly<Partial<Record<InputAction, number>>> = {
 };
 
 /** Maps a raw DOM KeyboardEvent.code string to a semantic InputAction (or null if unbound). */
-export function mapKeyCodeToAction(code: string): InputAction | null {
+export function mapKeyCodeToAction(code: string, shiftKey = false): InputAction | null {
+  if (code === 'KeyM' && shiftKey) return 'TOGGLE_MUTE';
   return KEY_CODE_TO_ACTION[code] ?? null;
 }
 

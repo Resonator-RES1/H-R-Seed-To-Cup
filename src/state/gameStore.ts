@@ -1,4 +1,11 @@
 import { create } from 'zustand';
+import { getTuning } from '../config/tuning';
+import {
+  ConstructibleBuildingId,
+  ESTATE_BUILDING_BLUEPRINTS,
+  HIGHLAND_INGA_SAPLING_COST,
+  createInitialEstateBuildingsState,
+} from '../data/estateBuildings';
 import {
   ITEM_REGISTRY,
   ItemId,
@@ -21,22 +28,42 @@ import {
   getMapLandmarks,
 } from '../data/maps/hillsideFarm';
 import { getWorldMap, getWorldTileFlags } from '../data/maps/mapRegistry';
+import { MapWarp } from '../data/maps/worldMapTypes';
 import { REGULARS_CATALOG, createInitialRegularsState } from '../data/regulars';
 import { audioEngine } from '../engine/audioEngine';
 import { AnimationTimingMode } from '../engine/steppedClock';
 import { CharacterAppearance } from '../data/characterAppearance';
 import {
+  HAND_TOOL_SPECS,
+  HIGHLAND_ORE_SHOP_COST,
+  HandToolKey,
+  MACHINE_STATION_SPECS,
+  MachineStationKey,
+  STORAGE_MEDIUM_SPECS,
+  StorageUpgradeKey,
+} from '../data/hardwareTiers';
+import {
   ActionFeedbackKind,
+  CompleteRoastOptions,
   FacingDir,
   FulfillOrderOptions,
   SimulationState,
   ToolActionResult,
+  TypedStorageKey,
   advanceDayState,
+  advanceFreshnessOnlyDayState,
   brewCoffeeState,
+  buyHighlandOreState,
   buySeedsState,
+  buyShadeTreeSaplingState,
   buyUpgradeState,
+  collectDepulperSimState,
   collectDryingRackState,
+  collectFermenterSimState,
+  collectHullerSimState,
+  commissionBuildingState,
   completeRoastState,
+  craftCustomHouseBlendState,
   craftHouseBlendState,
   craftRecipeState,
   createDefaultLocations,
@@ -48,26 +75,45 @@ import {
   fulfillOrderState,
   getEquippedSlot,
   getHotbarRowCount,
+  grantAndMatureShadeTreesDevState,
   loadDryingRackState,
+  loadFermenterSimState,
   placeObjectAtState,
+  quickStackChestState,
+  quickStackTypedStorageState,
   rakeDryingRackState,
+  runDepulperSimState,
+  runHullerSimState,
   setActiveMapState,
+  sortChestSlotsState,
+  sortTypedStorageState,
   syncDerivedInventory,
   syncSimulationDomains,
+  transferStorageContainerItemState,
+  unlockAllBuildingsDevState,
+  unlockAllHardwareDevState,
   updateCharacterAppearanceState,
+  upgradeMachineTierState,
+  upgradeStorageTierState,
+  upgradeToolTierState,
 } from '../engine/simulation';
+import { CuppingLotSelection } from '../sim/cupping';
+import { TileInspectInfo } from '../sim/fieldAssist';
+import { TransferSplitMode } from '../sim/globalStorage';
+import { WetMillStationId } from '../sim/wetMill';
 import {
   BACKPACK_BASE_CAPACITY,
   BOURBON_SEED_PACK_COST,
   BOURBON_SEED_PACK_QTY,
   DEFAULT_ZOOM,
+  DryingInputKind,
   GEISHA_SEED_PACK_COST,
   GEISHA_SEED_PACK_QTY,
   HOTBAR_SLOTS,
   MAX_ENERGY,
   MAX_WATER,
-  MAX_ZOOM,
   MIN_ZOOM,
+  ProcessingMethod,
   RegularId,
   RoastProfile,
   RoastQuality,
@@ -91,6 +137,7 @@ import {
 } from '../engine/worldConfig';
 import {
   SaveMeta,
+  SavedPlayerPosition,
   clearFarmStorage,
   loadFarmFromStorage,
   saveFarmToStorage,
@@ -99,6 +146,86 @@ import {
 export type GamePhase = 'title' | 'playing' | 'paused';
 export type BackpackTab = 'backpack' | 'crafting';
 
+export const MODAL_OPEN_DEBOUNCE_MS = 150;
+
+export function nowPerfMs(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
+
+export function canDismissActiveModal(
+  modalOpenedAtMs: number,
+  nowMs: number = nowPerfMs()
+): boolean {
+  return nowMs - modalOpenedAtMs >= MODAL_OPEN_DEBOUNCE_MS;
+}
+
+export interface ModalLockStateSlice {
+  gamePhase: GamePhase;
+  sleepModalOpen: boolean;
+  roasterModalOpen: boolean;
+  cityModalOpen: boolean;
+  marketModalOpen: boolean;
+  supplyModalOpen: boolean;
+  journalModalOpen: boolean;
+  activeDialogueRegularId: RegularId | null;
+  backpackModalOpen: boolean;
+  activeChestId: string | null;
+  activeDryingRackId: 'main' | string | null;
+  activeWetMillStation: WetMillStationId | null;
+  activeTypedStorage: TypedStorageKey | null;
+  cuppingModalOpen: boolean;
+  mapModalOpen: boolean;
+}
+
+/**
+ * Pure check for whether a full modal / pause menu locks world movement, input, and the clock.
+ * Intentionally excludes the Dev Tuning Drawer so live tuning works while walking & testing.
+ */
+export function isAnyFullModalOpen(s: ModalLockStateSlice): boolean {
+  return (
+    s.gamePhase === 'paused' ||
+    s.sleepModalOpen ||
+    s.roasterModalOpen ||
+    s.cityModalOpen ||
+    s.marketModalOpen ||
+    s.supplyModalOpen ||
+    s.journalModalOpen ||
+    s.activeDialogueRegularId !== null ||
+    s.backpackModalOpen ||
+    s.activeChestId !== null ||
+    s.activeDryingRackId !== null ||
+    s.activeWetMillStation !== null ||
+    s.activeTypedStorage !== null ||
+    s.cuppingModalOpen ||
+    s.mapModalOpen
+  );
+}
+
+/** World clock advances only while actively exploring with no full modal open. */
+export function shouldAdvanceWorldClock(s: ModalLockStateSlice): boolean {
+  return s.gamePhase === 'playing' && !isAnyFullModalOpen(s);
+}
+
+let livePlayerPositionGetter: (() => SavedPlayerPosition | null) | null = null;
+
+export function registerLivePlayerPositionGetter(
+  getter: (() => SavedPlayerPosition | null) | null
+): void {
+  livePlayerPositionGetter = getter;
+}
+
+export function getLivePlayerPosition(): SavedPlayerPosition | null {
+  return livePlayerPositionGetter ? livePlayerPositionGetter() : null;
+}
+
+export interface ActiveInspectCard {
+  info: TileInspectInfo;
+  screenX: number;
+  screenY: number;
+  source: 'hover' | 'tap';
+  shownAtMs: number;
+}
+
 export interface ActionEvent {
   id: number;
   kind: ActionFeedbackKind;
@@ -106,6 +233,8 @@ export interface ActionEvent {
   ty: number;
   floatingText?: string;
   floatingTone?: 'default' | 'gold';
+  clearedGrass?: boolean;
+  warpTarget?: MapWarp;
 }
 
 const landmarks = getMapLandmarks(ACTIVE_MAP);
@@ -186,6 +315,9 @@ function createFreshSimState(): SimulationState {
     activeMapId: 'hillside_farm',
     locations,
     regularsState: createInitialRegularsState(),
+    buildingsState: createInitialEstateBuildingsState(),
+    shadeTrees: [],
+    completedBuildingsToday: [],
     day: 1,
     season: initialSeason,
     seasonDay: 1,
@@ -232,6 +364,7 @@ export interface WarpSpawnDirective {
   mapId: WorldMapId;
   tx: number;
   ty: number;
+  facing?: FacingDir;
   seq: number;
 }
 
@@ -243,6 +376,7 @@ export interface GameStore extends SimulationState {
   cityModalOpen: boolean;
   marketModalOpen: boolean;
   supplyModalOpen: boolean;
+  journalModalOpen: boolean;
   activeDialogueRegularId: RegularId | null;
   activeDialogueSource: DialogueSource;
   warpSpawnDirective: WarpSpawnDirective | null;
@@ -250,6 +384,15 @@ export interface GameStore extends SimulationState {
   backpackTab: BackpackTab;
   activeChestId: string | null;
   activeDryingRackId: 'main' | string | null;
+  activeWetMillStation: WetMillStationId | null;
+  activeTypedStorage: TypedStorageKey | null;
+  cuppingModalOpen: boolean;
+  mapModalOpen: boolean;
+  modalOpenedAtMs: number;
+  smartTapEnabled: boolean;
+  transferSplitMode: TransferSplitMode;
+  activeInspectCard: ActiveInspectCard | null;
+  savedPlayerPosition: SavedPlayerPosition | null;
   placementItemId: ItemId | null;
   muted: boolean;
   soundVolume: number;
@@ -286,21 +429,65 @@ export interface GameStore extends SimulationState {
   ) => boolean;
 
   // Multi-Location Warps & Village Regulars
-  warpToMap: (targetMap: WorldMapId, targetTx: number, targetTy: number) => void;
+  warpToMap: (
+    targetMap: WorldMapId,
+    targetTx: number,
+    targetTy: number,
+    facing?: FacingDir
+  ) => void;
   deliverCoffeeToRegular: (
     regularId: RegularId,
     slotIdx: number,
     worldTile?: { tx: number; ty: number }
   ) => boolean;
 
+  // Phase 8A-1 & 8A-2 Estate Buildings, Shade Trees & Hardware Progression
+  commissionBuilding: (buildingId: ConstructibleBuildingId) => boolean;
+  buyShadeTreeSapling: (qty?: number) => boolean;
+  buyHighlandOre: (packs?: number) => boolean;
+  upgradeToolTier: (tool: HandToolKey) => boolean;
+  upgradeMachineTier: (machine: MachineStationKey) => boolean;
+  upgradeStorageTier: (storage: StorageUpgradeKey) => boolean;
+  unlockAllBuildingsDev: () => void;
+  unlockAllHardwareDev: () => void;
+  advanceFreshnessDev: () => void;
+  grantAndMatureShadeTreesDev: () => void;
+
+  // Phase 8A-2 Wet Mill, Typed Storage & Cupping Table Actions
+  setActiveWetMillStation: (station: WetMillStationId | null) => void;
+  setActiveTypedStorage: (container: TypedStorageKey | null) => void;
+  setCuppingModalOpen: (open: boolean) => void;
+  runDepulper: (varietal: VarietalId, batchKg?: number) => boolean;
+  collectDepulper: () => boolean;
+  loadFermenter: (mode: 'washed' | 'anaerobic', varietal: VarietalId, batchKg?: number) => boolean;
+  collectFermenter: () => boolean;
+  runHuller: (varietal: VarietalId, batchKg?: number, processFilter?: ProcessingMethod) => boolean;
+  collectHuller: () => boolean;
+  transferTypedStorage: (
+    containerKey: TypedStorageKey,
+    direction: 'deposit' | 'withdraw',
+    slotIdx: number,
+    qty?: number
+  ) => boolean;
+  quickStackTypedStorage: (containerKey: TypedStorageKey) => boolean;
+  sortTypedStorage: (containerKey: TypedStorageKey) => void;
+  craftCustomHouseBlend: (selections: readonly CuppingLotSelection[], blendName: string) => boolean;
+
   // Storage Chest Transfer
   setActiveChestId: (chestId: string | null) => void;
   transferBackpackToChest: (chestId: string, backpackSlotIdx: number, qty?: number) => boolean;
   transferChestToBackpack: (chestId: string, chestSlotIdx: number, qty?: number) => boolean;
+  quickStackChest: (chestId: string) => boolean;
+  sortChest: (chestId: string) => void;
 
-  // Drying Rack Modal Actions (Phase 5)
+  // Drying Rack Modal Actions (Phase 5 & 8A-2 4-Process)
   setActiveDryingRackId: (rackId: 'main' | string | null) => void;
-  loadDryingRack: (rackId: 'main' | string, varietal: VarietalId, batchKg?: number) => boolean;
+  loadDryingRack: (
+    rackId: 'main' | string,
+    varietal: VarietalId,
+    batchKg?: number,
+    inputKind?: DryingInputKind
+  ) => boolean;
   rakeDryingRack: (rackId: 'main' | string) => boolean;
   collectDryingRack: (rackId: 'main' | string) => boolean;
 
@@ -323,7 +510,8 @@ export interface GameStore extends SimulationState {
     profile: RoastProfile,
     varietal?: VarietalId,
     quality?: RoastQuality,
-    useEvenlyDried?: boolean
+    useEvenlyDried?: boolean,
+    options?: CompleteRoastOptions
   ) => boolean;
   fulfillOrder: (orderId: string, options?: VarietalId | FulfillOrderOptions) => boolean;
   buySeeds: (qty?: number, cost?: number, varietal?: VarietalId) => boolean;
@@ -336,9 +524,15 @@ export interface GameStore extends SimulationState {
   setCityModalOpen: (open: boolean) => void;
   setMarketModalOpen: (open: boolean) => void;
   setSupplyModalOpen: (open: boolean) => void;
+  setJournalModalOpen: (open: boolean) => void;
+  setMapModalOpen: (open: boolean) => void;
   setActiveDialogueRegularId: (id: RegularId | null, source?: DialogueSource) => void;
   setBackpackModalOpen: (open: boolean, tab?: BackpackTab) => void;
   setBackpackTab: (tab: BackpackTab) => void;
+  setSmartTapEnabled: (enabled: boolean) => void;
+  setTransferSplitMode: (mode: TransferSplitMode) => void;
+  setActiveInspectCard: (card: ActiveInspectCard | null) => void;
+  clearSavedPlayerPosition: () => void;
   getTileFlagsAt: (tx: number, ty: number) => TileFlags;
   setGamePhase: (phase: GamePhase) => void;
   continueGame: () => void;
@@ -348,7 +542,7 @@ export interface GameStore extends SimulationState {
   setSoundVolume: (vol: number) => void;
   setAnimationTimingMode: (mode: AnimationTimingMode) => void;
   advanceClockMinutes: (minutes: number) => void;
-  saveGameNow: (mode?: 'auto' | 'manual') => void;
+  saveGameNow: (mode?: 'auto' | 'manual', silent?: boolean) => void;
   clearToast: () => void;
   clearSaveToast: () => void;
   resetFarm: () => void;
@@ -360,6 +554,15 @@ function extractSim(s: GameStore): SimulationState {
     activeMapId: s.activeMapId,
     locations: s.locations,
     regularsState: s.regularsState,
+    buildingsState: s.buildingsState,
+    shadeTrees: s.shadeTrees,
+    completedBuildingsToday: s.completedBuildingsToday,
+    spoilageMode: s.spoilageMode,
+    toolTiers: s.toolTiers,
+    machineTiers: s.machineTiers,
+    storageTiers: s.storageTiers,
+    wetMillStations: s.wetMillStations,
+    storageContainers: s.storageContainers,
     day: s.day,
     season: s.season,
     seasonDay: s.seasonDay,
@@ -430,6 +633,7 @@ const initialSim: SimulationState = syncSimulationDomains({
   ...(loadedBundle?.sim ?? {}),
 });
 const ANIMATION_TIMING_STORAGE_KEY = 'hearth_roast_anim_timing_v1';
+const SMART_TAP_STORAGE_KEY = 'hearth_roast_smart_tap_v1';
 
 function loadAnimationTimingMode(): AnimationTimingMode {
   if (typeof window === 'undefined') return 'stepped';
@@ -450,19 +654,43 @@ function persistAnimationTimingMode(mode: AnimationTimingMode): void {
   }
 }
 
+function loadSmartTapEnabled(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const raw = window.localStorage.getItem(SMART_TAP_STORAGE_KEY);
+    if (raw === '0' || raw === 'false') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+function persistSmartTapEnabled(enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SMART_TAP_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // Ignore storage quota or private-mode write errors
+  }
+}
+
 const initialVolume = loadedBundle?.soundVolume ?? 0.75;
 const initialMuted = loadedBundle?.muted ?? false;
 const initialAnimationTimingMode: AnimationTimingMode = loadAnimationTimingMode();
+const initialSmartTapEnabled: boolean = loadSmartTapEnabled();
 audioEngine.setVolume(initialVolume);
 audioEngine.setMuted(initialMuted);
 
 export const useGameStore = create<GameStore>((set, get) => {
   const autoPersist = (sim: SimulationState, mode: 'auto' | 'manual' = 'auto') => {
     const s = get();
+    const livePos = getLivePlayerPosition();
     return saveFarmToStorage(sim, {
       mode,
       soundVolume: s.soundVolume,
       muted: s.muted,
+      playerPosition:
+        livePos && livePos.mapId === sim.activeMapId ? livePos : undefined,
     });
   };
 
@@ -475,6 +703,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     cityModalOpen: false,
     marketModalOpen: false,
     supplyModalOpen: false,
+    journalModalOpen: false,
     activeDialogueRegularId: null,
     activeDialogueSource: 'npc',
     warpSpawnDirective: null,
@@ -482,6 +711,15 @@ export const useGameStore = create<GameStore>((set, get) => {
     backpackTab: 'backpack',
     activeChestId: null,
     activeDryingRackId: null,
+    activeWetMillStation: null,
+    activeTypedStorage: null,
+    cuppingModalOpen: false,
+    mapModalOpen: false,
+    modalOpenedAtMs: 0,
+    smartTapEnabled: initialSmartTapEnabled,
+    transferSplitMode: 'all',
+    activeInspectCard: null,
+    savedPlayerPosition: loadedBundle?.playerPosition ?? null,
     placementItemId: null,
     muted: initialMuted,
     soundVolume: initialVolume,
@@ -718,7 +956,12 @@ export const useGameStore = create<GameStore>((set, get) => {
       return true;
     },
 
-    warpToMap: (targetMap: WorldMapId, targetTx: number, targetTy: number) => {
+    warpToMap: (
+      targetMap: WorldMapId,
+      targetTx: number,
+      targetTy: number,
+      facing?: FacingDir
+    ) => {
       const s = get();
       const nextSim = setActiveMapState(extractSim(s), targetMap);
       const meta = autoPersist(nextSim);
@@ -731,19 +974,409 @@ export const useGameStore = create<GameStore>((set, get) => {
         cityModalOpen: false,
         marketModalOpen: false,
         supplyModalOpen: false,
+        journalModalOpen: false,
         activeDialogueRegularId: null,
         activeChestId: null,
         activeDryingRackId: null,
+        activeWetMillStation: null,
+        activeTypedStorage: null,
+        cuppingModalOpen: false,
+        mapModalOpen: false,
+        activeInspectCard: null,
+        savedPlayerPosition: null,
         backpackModalOpen: false,
         warpSpawnDirective: {
           mapId: targetMap,
           tx: targetTx,
           ty: targetTy,
+          facing,
           seq: actionSeq++,
         },
         lastSavedMeta: meta ?? s.lastSavedMeta,
         toastMessage: `Arrived at ${mapName}`,
       });
+    },
+
+    commissionBuilding: (buildingId: ConstructibleBuildingId) => {
+      const s = get();
+      const res = commissionBuildingState(extractSim(s), buildingId);
+      if (!res.ok) {
+        audioEngine.playError();
+        if (res.reason) set({ toastMessage: res.reason });
+        return false;
+      }
+      audioEngine.playSpecialtyChime();
+      const bp = ESTATE_BUILDING_BLUEPRINTS[buildingId];
+      const meta = autoPersist(res.nextState);
+      set({
+        ...res.nextState,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+        toastMessage: `Commissioned ${bp.name}! Ready in ${bp.buildDays} days on the West Terrace.`,
+      });
+      return true;
+    },
+
+    buyShadeTreeSapling: (qty = 1) => {
+      const s = get();
+      const res = buyShadeTreeSaplingState(extractSim(s), qty);
+      if (!res.ok) {
+        audioEngine.playError();
+        if (res.reason) set({ toastMessage: res.reason });
+        return false;
+      }
+      audioEngine.playCoinChime();
+      const meta = autoPersist(res.nextState);
+      set({
+        ...res.nextState,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+        toastMessage: `Bought +${qty} Highland Inga Sapling (-${qty * HIGHLAND_INGA_SAPLING_COST}c)`,
+      });
+      return true;
+    },
+
+    buyHighlandOre: (packs = 1) => {
+      const s = get();
+      const res = buyHighlandOreState(extractSim(s), packs);
+      if (!res.ok) {
+        audioEngine.playError();
+        if (res.reason) set({ toastMessage: res.reason });
+        return false;
+      }
+      audioEngine.playCoinChime();
+      const meta = autoPersist(res.nextState);
+      set({
+        ...res.nextState,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+        toastMessage: `Bought +${res.qty} Highland Ore (-${packs * HIGHLAND_ORE_SHOP_COST}c)`,
+      });
+      return true;
+    },
+
+    upgradeToolTier: (tool: HandToolKey) => {
+      const s = get();
+      const res = upgradeToolTierState(extractSim(s), tool);
+      if (!res.ok) {
+        audioEngine.playError();
+        if (res.reason) set({ toastMessage: res.reason });
+        return false;
+      }
+      audioEngine.playSpecialtyChime();
+      const spec = HAND_TOOL_SPECS[tool].find((x) => x.tier === res.newTier);
+      const meta = autoPersist(res.nextState);
+      set({
+        ...res.nextState,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+        toastMessage: `Upgraded Tool: ${spec?.name ?? tool}!`,
+      });
+      return true;
+    },
+
+    upgradeMachineTier: (machine: MachineStationKey) => {
+      const s = get();
+      const res = upgradeMachineTierState(extractSim(s), machine);
+      if (!res.ok) {
+        audioEngine.playError();
+        if (res.reason) set({ toastMessage: res.reason });
+        return false;
+      }
+      audioEngine.playSpecialtyChime();
+      const spec = MACHINE_STATION_SPECS[machine].find((x) => x.tier === res.newTier);
+      const meta = autoPersist(res.nextState);
+      set({
+        ...res.nextState,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+        toastMessage: `Installed: ${spec?.name ?? machine}!`,
+      });
+      return true;
+    },
+
+    upgradeStorageTier: (storage: StorageUpgradeKey) => {
+      const s = get();
+      const res = upgradeStorageTierState(extractSim(s), storage);
+      if (!res.ok) {
+        audioEngine.playError();
+        if (res.reason) set({ toastMessage: res.reason });
+        return false;
+      }
+      audioEngine.playSpecialtyChime();
+      const spec = STORAGE_MEDIUM_SPECS[storage].find((x) => x.tier === res.newTier);
+      const meta = autoPersist(res.nextState);
+      set({
+        ...res.nextState,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+        toastMessage: `Upgraded Storage: ${spec?.name ?? storage}!`,
+      });
+      return true;
+    },
+
+    unlockAllBuildingsDev: () => {
+      const s = get();
+      const nextSim = unlockAllBuildingsDevState(extractSim(s));
+      const meta = autoPersist(nextSim);
+      audioEngine.playSpecialtyChime();
+      set({
+        ...nextSim,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+        toastMessage: 'DEV: All West Terrace buildings unlocked!',
+      });
+    },
+
+    unlockAllHardwareDev: () => {
+      const s = get();
+      const nextSim = unlockAllHardwareDevState(extractSim(s));
+      const meta = autoPersist(nextSim);
+      audioEngine.playSpecialtyChime();
+      set({
+        ...nextSim,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+        toastMessage: 'DEV: All Tools, Wet Mill, Roaster, Cupping & Storage maxed!',
+      });
+    },
+
+    advanceFreshnessDev: () => {
+      const s = get();
+      const res = advanceFreshnessOnlyDayState(extractSim(s));
+      const meta = autoPersist(res.nextState);
+      audioEngine.playUiClick();
+      const extras: string[] = [];
+      if (res.becameBarrelAgedCount > 0) extras.push(`${res.becameBarrelAgedCount} Barrel-Aged!`);
+      if (res.enteredPeakRestedCount > 0) extras.push(`${res.enteredPeakRestedCount} Peak Rested!`);
+      if (res.anaerobicOverFermented) extras.push('Anaerobic Over-Fermented!');
+      set({
+        ...res.nextState,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+        toastMessage: `DEV: Freshness +1 Day${extras.length ? ` · ${extras.join(' · ')}` : ''}`,
+      });
+    },
+
+    grantAndMatureShadeTreesDev: () => {
+      const s = get();
+      const nextSim = grantAndMatureShadeTreesDevState(extractSim(s));
+      const meta = autoPersist(nextSim);
+      audioEngine.playHarvest();
+      set({
+        ...nextSim,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+        toastMessage: 'DEV: Granted 3 Inga Saplings & matured all shade trees!',
+      });
+    },
+
+    setActiveWetMillStation: (station) =>
+      set((cur) => ({
+        activeWetMillStation: station,
+        activeTypedStorage: station ? null : cur.activeTypedStorage,
+        cuppingModalOpen: station ? false : cur.cuppingModalOpen,
+        mapModalOpen: station ? false : cur.mapModalOpen,
+        activeInspectCard: station ? null : cur.activeInspectCard,
+        modalOpenedAtMs: station && !cur.activeWetMillStation ? nowPerfMs() : cur.modalOpenedAtMs,
+      })),
+
+    setActiveTypedStorage: (container) =>
+      set((cur) => ({
+        activeTypedStorage: container,
+        activeWetMillStation: container ? null : cur.activeWetMillStation,
+        cuppingModalOpen: container ? false : cur.cuppingModalOpen,
+        mapModalOpen: container ? false : cur.mapModalOpen,
+        activeInspectCard: container ? null : cur.activeInspectCard,
+        modalOpenedAtMs: container && !cur.activeTypedStorage ? nowPerfMs() : cur.modalOpenedAtMs,
+      })),
+
+    setCuppingModalOpen: (open) =>
+      set((cur) => ({
+        cuppingModalOpen: open,
+        activeWetMillStation: open ? null : cur.activeWetMillStation,
+        activeTypedStorage: open ? null : cur.activeTypedStorage,
+        mapModalOpen: open ? false : cur.mapModalOpen,
+        activeInspectCard: open ? null : cur.activeInspectCard,
+        modalOpenedAtMs: open && !cur.cuppingModalOpen ? nowPerfMs() : cur.modalOpenedAtMs,
+      })),
+
+    runDepulper: (varietal, batchKg) => {
+      const s = get();
+      const res = runDepulperSimState(extractSim(s), varietal, batchKg);
+      if (!res.ok) {
+        audioEngine.playError();
+        set({ toastMessage: res.reason ?? 'Cannot depulp cherries' });
+        return false;
+      }
+      audioEngine.playCraft();
+      const meta = autoPersist(res.nextState);
+      set({
+        ...res.nextState,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+        toastMessage: `Depulped ${res.batchKg} kg ${VARIETAL_CONFIG[varietal].shortName} — ready to collect!`,
+      });
+      return true;
+    },
+
+    collectDepulper: () => {
+      const s = get();
+      const res = collectDepulperSimState(extractSim(s));
+      if (!res.ok) {
+        audioEngine.playError();
+        set({ toastMessage: res.reason ?? 'Nothing to collect' });
+        return false;
+      }
+      audioEngine.playHarvest();
+      const meta = autoPersist(res.nextState);
+      set({
+        ...res.nextState,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+        toastMessage: `Collected +${res.collectedKg} kg Pulped Beans (dry for Honey, or wash for Washed!)`,
+      });
+      return true;
+    },
+
+    loadFermenter: (mode, varietal, batchKg) => {
+      const s = get();
+      const res = loadFermenterSimState(extractSim(s), mode, varietal, batchKg);
+      if (!res.ok) {
+        audioEngine.playError();
+        set({ toastMessage: res.reason ?? 'Cannot load fermenter' });
+        return false;
+      }
+      audioEngine.playPlace();
+      const meta = autoPersist(res.nextState);
+      set({
+        ...res.nextState,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+        toastMessage:
+          mode === 'anaerobic'
+            ? `Sealed ${res.batchKg} kg in Anaerobic Tank (Pull Day 2–3 for ★ Exotic Micro-Lot!)`
+            : `Loaded ${res.batchKg} kg into Wash Tank (ready tomorrow!)`,
+      });
+      return true;
+    },
+
+    collectFermenter: () => {
+      const s = get();
+      const res = collectFermenterSimState(extractSim(s));
+      if (!res.ok) {
+        audioEngine.playError();
+        set({ toastMessage: res.reason ?? 'Fermentation still in progress' });
+        return false;
+      }
+      if (res.exoticMicroLot) audioEngine.playSpecialtyChime();
+      else audioEngine.playHarvest();
+      const meta = autoPersist(res.nextState);
+      const tag = res.exoticMicroLot
+        ? ' ★ Exotic Micro-Lot (+35%)!'
+        : res.overFermented
+          ? ' (Over-Fermented -1 Grade)'
+          : '';
+      set({
+        ...res.nextState,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+        toastMessage: `Collected +${res.collectedKg} kg ${res.mode === 'anaerobic' ? 'Anaerobic' : 'Washed'} Lot${tag}`,
+      });
+      return true;
+    },
+
+    runHuller: (varietal, batchKg, processFilter) => {
+      const s = get();
+      const res = runHullerSimState(extractSim(s), varietal, batchKg, processFilter);
+      if (!res.ok) {
+        audioEngine.playError();
+        set({ toastMessage: res.reason ?? 'Cannot hull parchment' });
+        return false;
+      }
+      audioEngine.playCraft();
+      const meta = autoPersist(res.nextState);
+      set({
+        ...res.nextState,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+        toastMessage: `Hulled ${res.batchKg} kg Parchment — Green Beans ready to collect!`,
+      });
+      return true;
+    },
+
+    collectHuller: () => {
+      const s = get();
+      const res = collectHullerSimState(extractSim(s));
+      if (!res.ok) {
+        audioEngine.playError();
+        set({ toastMessage: res.reason ?? 'Nothing ready in Huller' });
+        return false;
+      }
+      audioEngine.playSpecialtyChime();
+      const meta = autoPersist(res.nextState);
+      set({
+        ...res.nextState,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+        toastMessage: `Collected +${res.collectedKg} kg ${res.processMethod.toUpperCase()} Green Beans!`,
+      });
+      return true;
+    },
+
+    transferTypedStorage: (containerKey, direction, slotIdx, qty) => {
+      const s = get();
+      const res = transferStorageContainerItemState(
+        extractSim(s),
+        containerKey,
+        direction,
+        slotIdx,
+        qty
+      );
+      if (!res.ok) {
+        audioEngine.playError();
+        if (res.reason) set({ toastMessage: res.reason });
+        return false;
+      }
+      audioEngine.playUiClick();
+      const meta = autoPersist(res.nextState);
+      set({
+        ...res.nextState,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+      });
+      return true;
+    },
+
+    quickStackTypedStorage: (containerKey) => {
+      const s = get();
+      const res = quickStackTypedStorageState(extractSim(s), containerKey);
+      if (res.movedUnits <= 0) {
+        audioEngine.playError();
+        set({ toastMessage: 'No matching lots to quick-stack' });
+        return false;
+      }
+      audioEngine.playPlace();
+      const meta = autoPersist(res.nextState);
+      set({
+        ...res.nextState,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+        toastMessage: `Quick-stacked ${res.movedUnits} item${res.movedUnits === 1 ? '' : 's'} into storage`,
+      });
+      return true;
+    },
+
+    sortTypedStorage: (containerKey) => {
+      const s = get();
+      const nextSim = sortTypedStorageState(extractSim(s), containerKey);
+      audioEngine.playUiClick();
+      const meta = autoPersist(nextSim);
+      set({
+        ...nextSim,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+      });
+    },
+
+    craftCustomHouseBlend: (selections, blendName) => {
+      const s = get();
+      const res = craftCustomHouseBlendState(extractSim(s), selections, blendName);
+      if (!res.ok) {
+        audioEngine.playError();
+        if (res.reason) set({ toastMessage: res.reason });
+        return false;
+      }
+      if (res.grade === 'specialty') audioEngine.playSpecialtyChime();
+      else audioEngine.playCraft();
+      const meta = autoPersist(res.nextState);
+      set({
+        ...res.nextState,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+        toastMessage: `Sealed "${res.blendName}" (${res.totalKg} kg · ${res.grade.toUpperCase()})!`,
+      });
+      return true;
     },
 
     deliverCoffeeToRegular: (
@@ -788,9 +1421,11 @@ export const useGameStore = create<GameStore>((set, get) => {
 
     enterPlacementMode: (itemId: ItemId) => {
       const s = get();
-      if (s.activeMapId !== 'hillside_farm') {
+      if (s.activeMapId !== 'hillside_farm' && s.activeMapId !== 'processing_terrace') {
         audioEngine.playError();
-        set({ toastMessage: 'Placeable items can only be placed on Hillside Farm' });
+        set({
+          toastMessage: 'Placeable items can only be placed on Hillside Farm or Processing Terrace',
+        });
         return false;
       }
       if (!isPlaceableItem(itemId)) return false;
@@ -805,6 +1440,9 @@ export const useGameStore = create<GameStore>((set, get) => {
         cityModalOpen: false,
         marketModalOpen: false,
         supplyModalOpen: false,
+        journalModalOpen: false,
+        mapModalOpen: false,
+        activeInspectCard: null,
         activeDialogueRegularId: null,
       });
       return true;
@@ -855,11 +1493,14 @@ export const useGameStore = create<GameStore>((set, get) => {
     },
 
     setActiveChestId: (chestId: string | null) =>
-      set({
+      set((cur) => ({
         activeChestId: chestId,
-        activeDryingRackId: chestId ? null : get().activeDryingRackId,
-        backpackModalOpen: chestId ? false : get().backpackModalOpen,
-      }),
+        activeDryingRackId: chestId ? null : cur.activeDryingRackId,
+        backpackModalOpen: chestId ? false : cur.backpackModalOpen,
+        mapModalOpen: chestId ? false : cur.mapModalOpen,
+        activeInspectCard: chestId ? null : cur.activeInspectCard,
+        modalOpenedAtMs: chestId && !cur.activeChestId ? nowPerfMs() : cur.modalOpenedAtMs,
+      })),
 
     transferBackpackToChest: (chestId, backpackSlotIdx, qty) => {
       const s = get();
@@ -914,35 +1555,75 @@ export const useGameStore = create<GameStore>((set, get) => {
       return true;
     },
 
-    setActiveDryingRackId: (rackId) =>
-      set({
-        activeDryingRackId: rackId,
-        activeChestId: rackId ? null : get().activeChestId,
-        backpackModalOpen: rackId ? false : get().backpackModalOpen,
-      }),
-
-    loadDryingRack: (rackId, varietal, batchKg) => {
+    quickStackChest: (chestId) => {
       const s = get();
-      const res = loadDryingRackState(extractSim(s), rackId, varietal, batchKg);
+      const res = quickStackChestState(extractSim(s), chestId);
+      if (res.movedUnits <= 0) {
+        audioEngine.playError();
+        set({ toastMessage: 'No matching items to quick-stack' });
+        return false;
+      }
+      audioEngine.playPlace();
+      const meta = autoPersist(res.nextState);
+      set({
+        ...res.nextState,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+        toastMessage: `Quick-stacked ${res.movedUnits} item${res.movedUnits === 1 ? '' : 's'} into chest`,
+      });
+      return true;
+    },
+
+    sortChest: (chestId) => {
+      const s = get();
+      const nextSim = sortChestSlotsState(extractSim(s), chestId);
+      audioEngine.playUiClick();
+      const meta = autoPersist(nextSim);
+      set({
+        ...nextSim,
+        lastSavedMeta: meta ?? s.lastSavedMeta,
+      });
+    },
+
+    setActiveDryingRackId: (rackId) =>
+      set((cur) => ({
+        activeDryingRackId: rackId,
+        activeChestId: rackId ? null : cur.activeChestId,
+        backpackModalOpen: rackId ? false : cur.backpackModalOpen,
+        mapModalOpen: rackId ? false : cur.mapModalOpen,
+        activeInspectCard: rackId ? null : cur.activeInspectCard,
+        modalOpenedAtMs: rackId && !cur.activeDryingRackId ? nowPerfMs() : cur.modalOpenedAtMs,
+      })),
+
+    loadDryingRack: (rackId, varietal, batchKg, inputKind: DryingInputKind = 'cherries') => {
+      const s = get();
+      const res = loadDryingRackState(extractSim(s), rackId, varietal, batchKg, inputKind);
       if (!res.ok) {
         audioEngine.playError();
-        set({ toastMessage: res.reason ?? 'Cannot load cherries' });
+        set({ toastMessage: res.reason ?? 'Cannot load drying bed' });
         return false;
       }
       audioEngine.playPlace();
       const anchor = resolveRackAnchorTile(s, rackId);
       const meta = autoPersist(res.nextState);
       const varLabel = VARIETAL_CONFIG[varietal].shortName;
+      const procTag =
+        inputKind === 'pulped'
+          ? 'Honey'
+          : inputKind === 'washed'
+            ? 'Washed'
+            : inputKind === 'fermented'
+              ? 'Anaerobic'
+              : 'Natural';
       set({
         ...res.nextState,
         lastSavedMeta: meta ?? s.lastSavedMeta,
-        toastMessage: `Loaded ${res.loadedKg} kg ${varLabel} (${res.daysRequired}d cure)`,
+        toastMessage: `Loaded ${res.loadedKg} kg ${varLabel} [${procTag}] (${res.daysRequired}d cure)`,
         lastActionEvent: {
           id: actionSeq++,
           kind: 'dry_load',
           tx: anchor.tx,
           ty: anchor.ty,
-          floatingText: `Loaded ${res.loadedKg} kg ${varLabel}`,
+          floatingText: `Loaded ${res.loadedKg} kg ${procTag}`,
         },
       });
       return true;
@@ -962,13 +1643,16 @@ export const useGameStore = create<GameStore>((set, get) => {
       set({
         ...res.nextState,
         lastSavedMeta: meta ?? s.lastSavedMeta,
-        toastMessage: 'Raked Cherries! ★ Evenly-Cured (+8% Roaster Sweet-Spot)',
+        toastMessage:
+          res.rakeTier >= 2
+            ? 'Brass Aerator Rake! ★ +12% Roaster Sweet-Spot & Faster Cure'
+            : 'Raked Bed! ★ Evenly-Cured (+8% Roaster Sweet-Spot)',
         lastActionEvent: {
           id: actionSeq++,
           kind: 'dry_rake',
           tx: anchor.tx,
           ty: anchor.ty,
-          floatingText: '★ Evenly Raked!',
+          floatingText: res.rakeTier >= 2 ? '★ Brass Aerated!' : '★ Evenly Raked!',
           floatingTone: 'gold',
         },
       });
@@ -992,16 +1676,18 @@ export const useGameStore = create<GameStore>((set, get) => {
       const meta = autoPersist(res.nextState);
       const varPrefix = res.varietal === 'arabica' ? '' : `${VARIETAL_CONFIG[res.varietal].shortName} `;
       const starPrefix = res.evenlyDried ? '★ ' : '';
+      const isParchment = res.outputItemId.startsWith('parchment_');
+      const itemLabel = isParchment ? 'Dried Parchment (Hull next!)' : 'Green Beans';
       set({
         ...res.nextState,
         lastSavedMeta: meta ?? s.lastSavedMeta,
-        toastMessage: `Collected ${starPrefix}+${res.collectedKg} kg ${varPrefix}Green Beans!`,
+        toastMessage: `Collected ${starPrefix}+${res.collectedKg} kg ${varPrefix}${itemLabel}!`,
         lastActionEvent: {
           id: actionSeq++,
           kind: 'dry_collect',
           tx: anchor.tx,
           ty: anchor.ty,
-          floatingText: `${starPrefix}+${res.collectedKg} kg ${varPrefix}Green`,
+          floatingText: `${starPrefix}+${res.collectedKg} kg ${isParchment ? 'Parchment' : 'Green'}`,
           floatingTone: res.evenlyDried ? 'gold' : 'default',
         },
       });
@@ -1048,48 +1734,131 @@ export const useGameStore = create<GameStore>((set, get) => {
         tx: result.tx,
         ty: result.ty,
         floatingText: result.floatingText,
+        clearedGrass: result.clearedGrass,
+        warpTarget: result.warpTarget,
       };
 
+      if (result.warpTarget) {
+        set({ lastActionEvent: event });
+        return result;
+      }
+      if (result.openJournalModal) {
+        set({
+          journalModalOpen: true,
+          activeInspectCard: null,
+          modalOpenedAtMs: nowPerfMs(),
+          lastActionEvent: event,
+        });
+        return result;
+      }
       if (result.openSleepModal) {
-        set({ sleepModalOpen: true, lastActionEvent: event });
+        set({
+          sleepModalOpen: true,
+          activeInspectCard: null,
+          modalOpenedAtMs: nowPerfMs(),
+          lastActionEvent: event,
+        });
         return result;
       }
       if (result.openDryingRackId) {
-        set({ activeDryingRackId: result.openDryingRackId, lastActionEvent: event });
+        set({
+          activeDryingRackId: result.openDryingRackId,
+          activeInspectCard: null,
+          modalOpenedAtMs: nowPerfMs(),
+          lastActionEvent: event,
+        });
         return result;
       }
       if (result.openRoasterModal) {
-        set({ roasterModalOpen: true, lastActionEvent: event });
+        set({
+          roasterModalOpen: true,
+          activeInspectCard: null,
+          modalOpenedAtMs: nowPerfMs(),
+          lastActionEvent: event,
+        });
         return result;
       }
       if (result.openMarketModal) {
-        set({ marketModalOpen: true, lastActionEvent: event });
+        set({
+          marketModalOpen: true,
+          activeInspectCard: null,
+          modalOpenedAtMs: nowPerfMs(),
+          lastActionEvent: event,
+        });
         return result;
       }
       if (result.openSupplyModal) {
-        set({ supplyModalOpen: true, lastActionEvent: event });
+        set({
+          supplyModalOpen: true,
+          activeInspectCard: null,
+          modalOpenedAtMs: nowPerfMs(),
+          lastActionEvent: event,
+        });
         return result;
       }
       if (result.openDialogueRegularId) {
         set({
           activeDialogueRegularId: result.openDialogueRegularId,
           activeDialogueSource: result.openDialogueSource ?? 'npc',
+          activeInspectCard: null,
+          modalOpenedAtMs: nowPerfMs(),
           lastActionEvent: event,
         });
         return result;
       }
       if (result.openCityModal) {
-        set({ marketModalOpen: true, lastActionEvent: event });
+        set({
+          marketModalOpen: true,
+          activeInspectCard: null,
+          modalOpenedAtMs: nowPerfMs(),
+          lastActionEvent: event,
+        });
         return result;
       }
       if (result.openChestId) {
-        set({ activeChestId: result.openChestId, lastActionEvent: event });
+        set({
+          activeChestId: result.openChestId,
+          activeInspectCard: null,
+          modalOpenedAtMs: nowPerfMs(),
+          lastActionEvent: event,
+        });
+        return result;
+      }
+      if (result.openWetMillStation) {
+        set({
+          activeWetMillStation: result.openWetMillStation,
+          activeInspectCard: null,
+          modalOpenedAtMs: nowPerfMs(),
+          lastActionEvent: event,
+        });
+        return result;
+      }
+      if (result.openStorageModal) {
+        set({
+          activeTypedStorage: result.openStorageModal,
+          activeInspectCard: null,
+          modalOpenedAtMs: nowPerfMs(),
+          lastActionEvent: event,
+        });
+        return result;
+      }
+      if (result.openCuppingModal) {
+        set({
+          cuppingModalOpen: true,
+          activeInspectCard: null,
+          modalOpenedAtMs: nowPerfMs(),
+          lastActionEvent: event,
+        });
         return result;
       }
 
       if (result.changed) {
-        const nextTime = Math.min(23 * 60 + 50, result.nextState.timeMinutes + 5);
-        const nextBuff = Math.max(0, result.nextState.caffeinatedMinutesRemaining - 5);
+        if (result.kind === 'untill') {
+          audioEngine.playUntillPat();
+        }
+        const timeDelta = result.kind === 'untill' ? 0 : 5;
+        const nextTime = Math.min(23 * 60 + 50, result.nextState.timeMinutes + timeDelta);
+        const nextBuff = Math.max(0, result.nextState.caffeinatedMinutesRemaining - timeDelta);
         const updated = syncSimulationDomains({
           ...result.nextState,
           timeMinutes: nextTime,
@@ -1119,46 +1888,63 @@ export const useGameStore = create<GameStore>((set, get) => {
         nextWeather,
         seasonChanged,
         nextSeason,
-      } = advanceDayState(extractSim(s));
+        completedBuildings,
+      } = advanceDayState(extractSim(s), undefined, { wakeMapId: 'cabin_interior' });
       const meta = autoPersist(nextState, 'auto');
 
       audioEngine.setRainAmbient(s.gamePhase === 'playing' && nextWeather === 'rainy');
+
+      const cabinMap = getWorldMap('cabin_interior');
+      const wakeTile = cabinMap.wakeSpawnTile ?? { tx: 3, ty: 3 };
 
       const parts: string[] = [
         `${formatSeasonName(nextState.season)} Day ${nextState.seasonDay}`,
       ];
       if (seasonChanged) parts.push(`Welcome to ${formatSeasonName(nextSeason)}!`);
-      if (nextWeather === 'rainy') parts.push('Rain watered plots!');
+      if (completedBuildings.length > 0) {
+        const names = completedBuildings.map((id) => ESTATE_BUILDING_BLUEPRINTS[id].name).join(', ');
+        parts.push(`Construction Complete: ${names}!`);
+      }
+      if (nextWeather === 'rainy') parts.push('Rain watered outdoor plots!');
       else if (nextWeather === 'misty') parts.push('Misty morning');
       if (grownCount > 0) parts.push(`${grownCount} grew`);
       if (curedBeansKg > 0) parts.push(`${curedBeansKg} kg cured!`);
       else if (dryingPausedByRain) parts.push('Drying paused in rain');
 
-      const wasAwayFromFarm = s.activeMapId !== 'hillside_farm';
+      const completionToast =
+        completedBuildings.length > 0
+          ? `★ Construction Complete: ${completedBuildings
+              .map((id) => ESTATE_BUILDING_BLUEPRINTS[id].name)
+              .join(', ')} ready on the West Terrace!`
+          : null;
 
       set({
         ...nextState,
         sleepModalOpen: false,
         marketModalOpen: false,
         supplyModalOpen: false,
+        journalModalOpen: false,
+        mapModalOpen: false,
+        activeInspectCard: null,
+        savedPlayerPosition: null,
         activeDialogueRegularId: null,
-        warpSpawnDirective: wasAwayFromFarm
-          ? {
-              mapId: 'hillside_farm',
-              tx: landmarks.cabinPorch.tx,
-              ty: landmarks.cabinPorch.ty,
-              seq: actionSeq++,
-            }
-          : s.warpSpawnDirective,
+        warpSpawnDirective: {
+          mapId: 'cabin_interior',
+          tx: wakeTile.tx,
+          ty: wakeTile.ty,
+          facing: 'down',
+          seq: actionSeq++,
+        },
         lastSavedMeta: meta ?? s.lastSavedMeta,
-        saveToastMessage: 'Farm Saved ✓',
+        saveToastMessage: 'Game Saved',
+        toastMessage: completionToast ?? s.toastMessage,
         lastActionEvent: {
           id: actionSeq++,
           kind: 'cabin_door',
-          tx: landmarks.cabinPorch.tx,
-          ty: landmarks.cabinPorch.ty,
+          tx: wakeTile.tx,
+          ty: wakeTile.ty,
           floatingText: parts.join(' · '),
-          floatingTone: seasonChanged ? 'gold' : 'default',
+          floatingTone: seasonChanged || completedBuildings.length > 0 ? 'gold' : 'default',
         },
       });
     },
@@ -1231,7 +2017,8 @@ export const useGameStore = create<GameStore>((set, get) => {
       profile: RoastProfile,
       varietal: VarietalId = 'arabica',
       quality: RoastQuality = 'standard',
-      useEvenlyDried = false
+      useEvenlyDried = false,
+      options?: CompleteRoastOptions
     ) => {
       const s = get();
       const { nextState, ok } = completeRoastState(
@@ -1240,10 +2027,11 @@ export const useGameStore = create<GameStore>((set, get) => {
         profile,
         varietal,
         quality,
-        useEvenlyDried
+        useEvenlyDried,
+        options
       );
       if (!ok) return false;
-      const isSpecialty = quality === 'specialty';
+      const isSpecialty = quality === 'specialty' || options?.grade === 'specialty';
       if (isSpecialty) {
         audioEngine.playSpecialtyChime();
       } else {
@@ -1257,8 +2045,8 @@ export const useGameStore = create<GameStore>((set, get) => {
         roastCompletedSeq: s.roastCompletedSeq + 1,
         lastSavedMeta: meta ?? s.lastSavedMeta,
         toastMessage: isSpecialty
-          ? `★ Specialty! +${batchKg} kg ${varPrefix}${label} Roast (+40% Value)`
-          : `Roasted +${batchKg} kg ${varPrefix}${label} Roast!`,
+          ? `★ Specialty! +${batchKg} kg ${varPrefix}${label} Roast (Rest 1d for Peak!)`
+          : `Roasted +${batchKg} kg ${varPrefix}${label} Roast (Rest 1d for Peak!)`,
         lastActionEvent: {
           id: actionSeq++,
           kind: 'roast_complete',
@@ -1391,23 +2179,100 @@ export const useGameStore = create<GameStore>((set, get) => {
       });
     },
 
-    setSleepModalOpen: (open: boolean) => set({ sleepModalOpen: open }),
-    setRoasterModalOpen: (open: boolean) => set({ roasterModalOpen: open }),
-    setCityModalOpen: (open: boolean) => set({ cityModalOpen: open }),
-    setMarketModalOpen: (open: boolean) => set({ marketModalOpen: open }),
-    setSupplyModalOpen: (open: boolean) => set({ supplyModalOpen: open }),
+    setSleepModalOpen: (open: boolean) =>
+      set((cur) => ({
+        sleepModalOpen: open,
+        mapModalOpen: open ? false : cur.mapModalOpen,
+        activeInspectCard: open ? null : cur.activeInspectCard,
+        modalOpenedAtMs: open && !cur.sleepModalOpen ? nowPerfMs() : cur.modalOpenedAtMs,
+      })),
+    setRoasterModalOpen: (open: boolean) =>
+      set((cur) => ({
+        roasterModalOpen: open,
+        mapModalOpen: open ? false : cur.mapModalOpen,
+        activeInspectCard: open ? null : cur.activeInspectCard,
+        modalOpenedAtMs: open && !cur.roasterModalOpen ? nowPerfMs() : cur.modalOpenedAtMs,
+      })),
+    setCityModalOpen: (open: boolean) =>
+      set((cur) => ({
+        cityModalOpen: open,
+        mapModalOpen: open ? false : cur.mapModalOpen,
+        activeInspectCard: open ? null : cur.activeInspectCard,
+        modalOpenedAtMs: open && !cur.cityModalOpen ? nowPerfMs() : cur.modalOpenedAtMs,
+      })),
+    setMarketModalOpen: (open: boolean) =>
+      set((cur) => ({
+        marketModalOpen: open,
+        mapModalOpen: open ? false : cur.mapModalOpen,
+        activeInspectCard: open ? null : cur.activeInspectCard,
+        modalOpenedAtMs: open && !cur.marketModalOpen ? nowPerfMs() : cur.modalOpenedAtMs,
+      })),
+    setSupplyModalOpen: (open: boolean) =>
+      set((cur) => ({
+        supplyModalOpen: open,
+        mapModalOpen: open ? false : cur.mapModalOpen,
+        activeInspectCard: open ? null : cur.activeInspectCard,
+        modalOpenedAtMs: open && !cur.supplyModalOpen ? nowPerfMs() : cur.modalOpenedAtMs,
+      })),
+    setJournalModalOpen: (open: boolean) =>
+      set((cur) => ({
+        journalModalOpen: open,
+        mapModalOpen: open ? false : cur.mapModalOpen,
+        activeInspectCard: open ? null : cur.activeInspectCard,
+        modalOpenedAtMs: open && !cur.journalModalOpen ? nowPerfMs() : cur.modalOpenedAtMs,
+      })),
+    setMapModalOpen: (open: boolean) =>
+      set((cur) => ({
+        mapModalOpen: open,
+        sleepModalOpen: open ? false : cur.sleepModalOpen,
+        roasterModalOpen: open ? false : cur.roasterModalOpen,
+        cityModalOpen: open ? false : cur.cityModalOpen,
+        marketModalOpen: open ? false : cur.marketModalOpen,
+        supplyModalOpen: open ? false : cur.supplyModalOpen,
+        journalModalOpen: open ? false : cur.journalModalOpen,
+        activeDialogueRegularId: open ? null : cur.activeDialogueRegularId,
+        backpackModalOpen: open ? false : cur.backpackModalOpen,
+        activeChestId: open ? null : cur.activeChestId,
+        activeDryingRackId: open ? null : cur.activeDryingRackId,
+        activeWetMillStation: open ? null : cur.activeWetMillStation,
+        activeTypedStorage: open ? null : cur.activeTypedStorage,
+        cuppingModalOpen: open ? false : cur.cuppingModalOpen,
+        activeInspectCard: open ? null : cur.activeInspectCard,
+        modalOpenedAtMs: open && !cur.mapModalOpen ? nowPerfMs() : cur.modalOpenedAtMs,
+      })),
     setActiveDialogueRegularId: (id: RegularId | null, source: DialogueSource = 'npc') =>
-      set({
+      set((cur) => ({
         activeDialogueRegularId: id,
         activeDialogueSource: source,
-      }),
+        mapModalOpen: id ? false : cur.mapModalOpen,
+        activeInspectCard: id ? null : cur.activeInspectCard,
+        modalOpenedAtMs: id && !cur.activeDialogueRegularId ? nowPerfMs() : cur.modalOpenedAtMs,
+      })),
     setBackpackModalOpen: (open: boolean, tab?: BackpackTab) =>
       set((s) => ({
         backpackModalOpen: open,
         backpackTab: tab ?? s.backpackTab,
         placementItemId: open ? null : s.placementItemId,
+        mapModalOpen: open ? false : s.mapModalOpen,
+        activeInspectCard: open ? null : s.activeInspectCard,
+        modalOpenedAtMs: open && !s.backpackModalOpen ? nowPerfMs() : s.modalOpenedAtMs,
       })),
     setBackpackTab: (tab: BackpackTab) => set({ backpackTab: tab }),
+
+    setSmartTapEnabled: (enabled: boolean) => {
+      audioEngine.playUiClick();
+      persistSmartTapEnabled(enabled);
+      set({ smartTapEnabled: enabled });
+    },
+
+    setTransferSplitMode: (mode: TransferSplitMode) => {
+      audioEngine.playUiClick();
+      set({ transferSplitMode: mode });
+    },
+
+    setActiveInspectCard: (card: ActiveInspectCard | null) => set({ activeInspectCard: card }),
+
+    clearSavedPlayerPosition: () => set({ savedPlayerPosition: null }),
 
     setGamePhase: (phase: GamePhase) => {
       const s = get();
@@ -1419,11 +2284,18 @@ export const useGameStore = create<GameStore>((set, get) => {
         cityModalOpen: phase === 'playing' ? cur.cityModalOpen : false,
         marketModalOpen: phase === 'playing' ? cur.marketModalOpen : false,
         supplyModalOpen: phase === 'playing' ? cur.supplyModalOpen : false,
+        journalModalOpen: phase === 'playing' ? cur.journalModalOpen : false,
         activeDialogueRegularId: phase === 'playing' ? cur.activeDialogueRegularId : null,
         backpackModalOpen: phase === 'playing' ? cur.backpackModalOpen : false,
         activeChestId: phase === 'playing' ? cur.activeChestId : null,
         activeDryingRackId: phase === 'playing' ? cur.activeDryingRackId : null,
+        activeWetMillStation: phase === 'playing' ? cur.activeWetMillStation : null,
+        activeTypedStorage: phase === 'playing' ? cur.activeTypedStorage : null,
+        cuppingModalOpen: phase === 'playing' ? cur.cuppingModalOpen : false,
+        mapModalOpen: phase === 'playing' ? cur.mapModalOpen : false,
+        activeInspectCard: phase === 'playing' ? cur.activeInspectCard : null,
         placementItemId: phase === 'playing' ? cur.placementItemId : null,
+        modalOpenedAtMs: phase === 'paused' && cur.gamePhase !== 'paused' ? nowPerfMs() : cur.modalOpenedAtMs,
       }));
     },
 
@@ -1438,21 +2310,29 @@ export const useGameStore = create<GameStore>((set, get) => {
         cityModalOpen: false,
         marketModalOpen: false,
         supplyModalOpen: false,
+        journalModalOpen: false,
         activeDialogueRegularId: null,
         backpackModalOpen: false,
         activeChestId: null,
         activeDryingRackId: null,
+        activeWetMillStation: null,
+        activeTypedStorage: null,
+        cuppingModalOpen: false,
+        mapModalOpen: false,
+        activeInspectCard: null,
         placementItemId: null,
       });
     },
 
     setZoom: (zoom: number) => {
-      const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(zoom * 100) / 100));
+      const maxZoom = getTuning().maxZoom;
+      const clamped = Math.max(MIN_ZOOM, Math.min(maxZoom, Math.round(zoom * 100) / 100));
       set({ zoom: clamped });
     },
 
     adjustZoom: (delta: number) => {
-      const next = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, get().zoom + delta));
+      const maxZoom = getTuning().maxZoom;
+      const next = Math.max(MIN_ZOOM, Math.min(maxZoom, get().zoom + delta));
       set({ zoom: Math.round(next * 100) / 100 });
     },
 
@@ -1465,6 +2345,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         mode: 'auto',
         soundVolume: s.soundVolume,
         muted: nextMuted,
+        playerPosition: getLivePlayerPosition() ?? undefined,
       });
     },
 
@@ -1479,6 +2360,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         mode: 'auto',
         soundVolume: clamped,
         muted: nextMuted,
+        playerPosition: getLivePlayerPosition() ?? undefined,
       });
     },
 
@@ -1490,6 +2372,7 @@ export const useGameStore = create<GameStore>((set, get) => {
 
     advanceClockMinutes: (minutes: number) => {
       set((s) => {
+        if (!shouldAdvanceWorldClock(s)) return s;
         const nextBuff = Math.max(0, s.caffeinatedMinutesRemaining - minutes);
         return {
           timeMinutes: Math.min(23 * 60 + 50, s.timeMinutes + minutes),
@@ -1502,13 +2385,13 @@ export const useGameStore = create<GameStore>((set, get) => {
       });
     },
 
-    saveGameNow: (mode: 'auto' | 'manual' = 'manual') => {
+    saveGameNow: (mode: 'auto' | 'manual' = 'manual', silent = false) => {
       const s = get();
       const meta = autoPersist(extractSim(s), mode);
       set({
         lastSavedMeta: meta ?? s.lastSavedMeta,
         hasSavedGame: meta !== null || s.hasSavedGame,
-        saveToastMessage: 'Farm Saved ✓',
+        saveToastMessage: silent ? s.saveToastMessage : 'Game Saved',
       });
     },
 
@@ -1537,6 +2420,10 @@ export const useGameStore = create<GameStore>((set, get) => {
         cityModalOpen: false,
         marketModalOpen: false,
         supplyModalOpen: false,
+        journalModalOpen: false,
+        mapModalOpen: false,
+        activeInspectCard: null,
+        savedPlayerPosition: null,
         activeDialogueRegularId: null,
         warpSpawnDirective: {
           mapId: 'hillside_farm',
@@ -1547,6 +2434,9 @@ export const useGameStore = create<GameStore>((set, get) => {
         backpackModalOpen: false,
         activeChestId: null,
         activeDryingRackId: null,
+        activeWetMillStation: null,
+        activeTypedStorage: null,
+        cuppingModalOpen: false,
         placementItemId: null,
         zoom: DEFAULT_ZOOM,
         lastActionEvent: null,

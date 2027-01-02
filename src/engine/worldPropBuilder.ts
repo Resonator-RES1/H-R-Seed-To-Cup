@@ -5,7 +5,9 @@
  * (`hillside_farm` or `highland_town`).
  */
 
-import { Container, Sprite } from 'pixi.js';
+import { Container, Sprite, Texture } from 'pixi.js';
+import type { EstateBuildingsState } from '../data/estateBuildings';
+import type { MachineTiersState, StorageTiersState } from '../data/hardwareTiers';
 import { ACTIVE_MAP, getMapLandmarks } from '../data/maps/hillsideFarm';
 import type { WorldMapConfig } from '../data/maps/worldMapTypes';
 import { computeCardinalMask } from './art/scaleBudget';
@@ -22,6 +24,19 @@ import {
   getVariantTexture,
 } from './spriteRegistry';
 import type { TileData } from './worldConfig';
+
+export interface StationVisualHandles {
+  depulper?: Sprite;
+  fermenter?: Sprite;
+  huller?: Sprite;
+  greenStorage?: Sprite;
+  cuppingTable?: Sprite;
+  oakCask?: Sprite;
+  pantryShelf?: Sprite;
+  fermenterBadge?: Sprite;
+  depulperBadge?: Sprite;
+  hullerBadge?: Sprite;
+}
 
 export interface SwayEntry {
   sprite: Sprite;
@@ -47,6 +62,58 @@ export interface StaticWorldBuildResult {
   roasterSprite: Sprite | null;
   dryingShedRoofSprite: Sprite | null;
   readyBadgeSprite: Sprite | null;
+  stationHandles: StationVisualHandles;
+}
+
+/** Pure texture resolver for hardware-tiered stations (also called live by WorldStage). */
+export function resolveHardwareStationTexture(
+  registry: SpriteRegistry,
+  kind:
+    | 'depulper'
+    | 'fermenter'
+    | 'huller'
+    | 'green_storage'
+    | 'cupping_table'
+    | 'oak_cask'
+    | 'pantry'
+    | 'roaster',
+  tier: number
+): Texture {
+  if (kind === 'depulper') {
+    if (tier >= 2) return registry.depulper_t2;
+    if (tier >= 1) return registry.depulper_t1;
+    return registry.wet_mill_pad_empty;
+  }
+  if (kind === 'fermenter') {
+    if (tier >= 3) return registry.fermenter_t3;
+    if (tier >= 2) return registry.fermenter_t2;
+    if (tier >= 1) return registry.fermenter_t1;
+    return registry.wet_mill_pad_empty;
+  }
+  if (kind === 'huller') {
+    if (tier >= 2) return registry.huller_t2;
+    if (tier >= 1) return registry.huller_t1;
+    return registry.wet_mill_pad_empty;
+  }
+  if (kind === 'green_storage') {
+    if (tier >= 2) return registry.storage_hermetic_t2;
+    return registry.storage_burlap_t1;
+  }
+  if (kind === 'cupping_table') {
+    return tier >= 1 ? registry.cupping_table : registry.station_pad_cupping;
+  }
+  if (kind === 'oak_cask') {
+    return tier >= 1 ? registry.oak_cask_rack : registry.station_pad_casks;
+  }
+  if (kind === 'pantry') {
+    if (tier >= 3) return registry.pantry_vacuum_t3;
+    if (tier >= 2) return registry.pantry_valve_t2;
+    return registry.pantry_shelf;
+  }
+  // roaster
+  if (tier >= 3) return registry.roaster_t3_artisan;
+  if (tier >= 2) return registry.roaster_t2_copper;
+  return registry.roaster;
 }
 
 /**
@@ -120,7 +187,10 @@ export function buildStaticWorldProps(
   entityLayer: Container,
   frontLayer: Container,
   shadowContainer: Container,
-  fxLayer: Container
+  fxLayer: Container,
+  buildingsState?: EstateBuildingsState,
+  machineTiers?: MachineTiersState,
+  storageTiers?: StorageTiersState
 ): StaticWorldBuildResult {
   const staticEntitySprites: Sprite[] = [];
   const staticFrontSprites: Sprite[] = [];
@@ -131,13 +201,14 @@ export function buildStaticWorldProps(
   let roasterSprite: Sprite | null = null;
   let dryingShedRoofSprite: Sprite | null = null;
   let readyBadgeSprite: Sprite | null = null;
+  const stationHandles: StationVisualHandles = {};
 
   const cols = map.cols;
   const rows = map.rows;
   const farmOffsets = getMapLandmarks(ACTIVE_MAP).buildingSortOffsets;
 
-  // 1. Render Highland Village multi-tile buildings directly from declarative `map.buildings`
-  //    (avoids propOverride collisions like `bakery_window` and honors exact `sortTileOffset`).
+  // 1. Render multi-tile declarative buildings directly from `map.buildings`
+  //    (Highland Village shops/cottages, West Processing Terrace lots, and Interior fixtures)
   const handledBuildingProps = new Set<string>([
     'market_stall',
     'farm_supply_stall',
@@ -148,7 +219,330 @@ export function buildStaticWorldProps(
     'cottage_ochre',
     'fountain',
     'village_signpost',
+    'wet_mill_barn',
+    'glasshouse_ext',
+    'roastery_shed',
+    'cabin_bed',
+    'journal_desk',
+    'hearth_fireplace',
+    'pantry_shelf',
+    'water_basin',
+    'water_channel',
+    'stone_water_trough',
+    'roastery_hearth',
+    'station_pad_cupping',
+    'station_pad_casks',
   ]);
+
+  if (map.id === 'processing_terrace') {
+    for (const bld of map.buildings) {
+      if (!bld.buildingLotId || bld.footprint.length === 0) continue;
+      let minTx = Infinity;
+      let maxTx = -Infinity;
+      let minTy = Infinity;
+      let maxTy = -Infinity;
+      for (const cell of bld.footprint) {
+        if (cell.tx < minTx) minTx = cell.tx;
+        if (cell.tx > maxTx) maxTx = cell.tx;
+        if (cell.ty < minTy) minTy = cell.ty;
+        if (cell.ty > maxTy) maxTy = cell.ty;
+      }
+      const spanCols = maxTx - minTx + 1;
+      const px = ((minTx + maxTx + 1) * 0.5) * TILE_SIZE;
+      const py = (maxTy + 1) * TILE_SIZE;
+      const lotStatus = buildingsState?.[bld.buildingLotId]?.status ?? 'unbuilt';
+
+      if (lotStatus === 'unbuilt') {
+        const padTex =
+          spanCols >= 7 ? registry.blueprint_pad_7x5 : registry.blueprint_pad_6x5;
+        const pad = new Sprite(padTex);
+        pad.anchor.set(0.5, 1.0);
+        pad.scale.set(WORLD_SPRITE_SCALE);
+        pad.position.set(px, py);
+        // Sort near upper edge of pad so Farmer never clips behind flat staked ropes
+        pad.zIndex = computeSortZIndex(minTy * TILE_SIZE + 16, 0);
+        entityLayer.addChild(pad);
+        staticEntitySprites.push(pad);
+      } else if (lotStatus === 'constructing') {
+        const frameTex =
+          spanCols >= 7 ? registry.construction_frame_7x5 : registry.construction_frame_6x5;
+        staticShadowSprites.push(
+          createDirectionalGroundShadow(
+            shadowContainer,
+            registry,
+            px + 4,
+            py - 14,
+            spanCols * 28,
+            24,
+            18,
+            9,
+            1.14,
+            1.22,
+            0.55
+          )
+        );
+        const frame = new Sprite(frameTex);
+        frame.anchor.set(0.5, 1.0);
+        frame.scale.set(WORLD_SPRITE_SCALE);
+        frame.position.set(px, py);
+        frame.zIndex = computeSortZIndex(py, bld.sortTileOffset);
+        entityLayer.addChild(frame);
+        staticEntitySprites.push(frame);
+      } else {
+        const baseTex =
+          bld.prop === 'glasshouse_ext'
+            ? registry.glasshouse_ext_base
+            : bld.prop === 'roastery_shed'
+              ? registry.roastery_shed_base
+              : registry.wet_mill_barn_base;
+        const roofTex =
+          bld.prop === 'glasshouse_ext'
+            ? registry.glasshouse_ext_roof
+            : bld.prop === 'roastery_shed'
+              ? registry.roastery_shed_roof
+              : registry.wet_mill_barn_roof;
+
+        staticShadowSprites.push(
+          createDirectionalGroundShadow(
+            shadowContainer,
+            registry,
+            px + 4,
+            py - 12,
+            spanCols * 30,
+            26,
+            22,
+            11,
+            1.14,
+            1.28
+          )
+        );
+
+        const base = new Sprite(baseTex);
+        base.anchor.set(0.5, 1.0);
+        base.scale.set(WORLD_SPRITE_SCALE);
+        base.position.set(px, py + 8);
+        base.zIndex = computeSortZIndex(py + 8, bld.sortTileOffset);
+        entityLayer.addChild(base);
+        staticEntitySprites.push(base);
+
+        const roof = new Sprite(roofTex);
+        roof.anchor.set(0.5, 1.0);
+        roof.scale.set(WORLD_SPRITE_SCALE);
+        roof.position.set(px, py + 8);
+        roof.zIndex = py + 8;
+        frontLayer.addChild(roof);
+        staticFrontSprites.push(roof);
+      }
+    }
+  }
+
+  if (map.isInterior) {
+    for (const bld of map.buildings) {
+      if (bld.prop === 'roaster' || bld.footprint.length === 0) continue;
+      let minTx = Infinity;
+      let maxTx = -Infinity;
+      let maxTy = -Infinity;
+      for (const cell of bld.footprint) {
+        if (cell.tx < minTx) minTx = cell.tx;
+        if (cell.tx > maxTx) maxTx = cell.tx;
+        if (cell.ty > maxTy) maxTy = cell.ty;
+      }
+      const px = ((minTx + maxTx + 1) * 0.5) * TILE_SIZE;
+      const py = (maxTy + 1) * TILE_SIZE;
+
+      if (bld.prop === 'water_channel') {
+        // Render flat 2-tile segments across the full 4-tile drainage channel
+        const seg1 = new Sprite(registry.water_channel);
+        seg1.anchor.set(0.5, 0.5);
+        seg1.scale.set(WORLD_SPRITE_SCALE);
+        seg1.position.set((minTx + 1) * TILE_SIZE, (maxTy + 0.5) * TILE_SIZE);
+        seg1.zIndex = 2;
+        entityLayer.addChild(seg1);
+        staticEntitySprites.push(seg1);
+
+        if (maxTx - minTx >= 3) {
+          const seg2 = new Sprite(registry.water_channel);
+          seg2.anchor.set(0.5, 0.5);
+          seg2.scale.set(WORLD_SPRITE_SCALE);
+          seg2.position.set((minTx + 3) * TILE_SIZE, (maxTy + 0.5) * TILE_SIZE);
+          seg2.zIndex = 2;
+          entityLayer.addChild(seg2);
+          staticEntitySprites.push(seg2);
+        }
+        continue;
+      }
+
+      let tex = registry.cabin_bed;
+      let scaleX: number = WORLD_SPRITE_SCALE;
+      let drawX = px;
+      let drawY = py;
+      let shadowRx = 54;
+      let shadowRy = 14;
+
+      if (bld.prop === 'cabin_bed') {
+        tex = registry.cabin_bed;
+        shadowRx = 58;
+        shadowRy = 18;
+      } else if (bld.prop === 'journal_desk') {
+        tex = registry.journal_desk;
+        shadowRx = 56;
+        shadowRy = 14;
+      } else if (bld.prop === 'hearth_fireplace') {
+        tex = registry.hearth_fireplace;
+        drawY = py - 4;
+        shadowRx = 58;
+        shadowRy = 12;
+      } else if (bld.prop === 'roastery_hearth') {
+        tex = registry.roastery_hearth;
+        drawY = py - 4;
+        shadowRx = 60;
+        shadowRy = 12;
+      } else if (bld.prop === 'pantry_shelf') {
+        const pTier = storageTiers?.roastedPantry ?? 1;
+        tex = resolveHardwareStationTexture(registry, 'pantry', pTier);
+        drawX = (minTx + 0.72) * TILE_SIZE;
+        scaleX = pTier >= 2 ? WORLD_SPRITE_SCALE * 0.92 : WORLD_SPRITE_SCALE * 0.76;
+        shadowRx = 38;
+        shadowRy = 14;
+      } else if (bld.prop === 'water_basin') {
+        tex = registry.water_basin;
+        scaleX = WORLD_SPRITE_SCALE * 1.42;
+        shadowRx = 82;
+        shadowRy = 14;
+      } else if (bld.prop === 'stone_water_trough') {
+        tex = registry.stone_water_trough;
+        scaleX = WORLD_SPRITE_SCALE * 1.88;
+        shadowRx = 108;
+        shadowRy = 14;
+      } else if (bld.prop === 'station_pad_cupping') {
+        tex = resolveHardwareStationTexture(
+          registry,
+          'cupping_table',
+          machineTiers?.cuppingTable ?? 0
+        );
+        shadowRx = 56;
+        shadowRy = 14;
+      } else if (bld.prop === 'station_pad_casks') {
+        tex = resolveHardwareStationTexture(
+          registry,
+          'oak_cask',
+          storageTiers?.oakCask ?? 0
+        );
+        shadowRx = 56;
+        shadowRy = 14;
+      } else {
+        continue;
+      }
+
+      staticShadowSprites.push(
+        createDirectionalGroundShadow(
+          shadowContainer,
+          registry,
+          drawX,
+          drawY - 8,
+          shadowRx,
+          shadowRy,
+          10,
+          5,
+          1.16,
+          1.18,
+          0.45
+        )
+      );
+
+      const sp = new Sprite(tex);
+      sp.anchor.set(0.5, 1.0);
+      sp.scale.set(scaleX, WORLD_SPRITE_SCALE);
+      sp.position.set(drawX, drawY);
+      sp.zIndex = computeSortZIndex(drawY, bld.sortTileOffset);
+      entityLayer.addChild(sp);
+      staticEntitySprites.push(sp);
+
+      if (bld.prop === 'pantry_shelf') stationHandles.pantryShelf = sp;
+      else if (bld.prop === 'station_pad_cupping') stationHandles.cuppingTable = sp;
+      else if (bld.prop === 'station_pad_casks') stationHandles.oakCask = sp;
+    }
+
+    // Wet Mill interior interactive station pads (Depulper, Fermenter, Huller, Green Storage)
+    if (map.id === 'wet_mill_interior' && map.stationPads) {
+      for (const pad of map.stationPads) {
+        const px = (pad.tx + pad.width * 0.5) * TILE_SIZE;
+        const py = (pad.ty + pad.height) * TILE_SIZE - 6;
+
+        let tex = registry.wet_mill_pad_empty;
+        if (pad.kind === 'depulper') {
+          tex = resolveHardwareStationTexture(registry, 'depulper', machineTiers?.depulper ?? 0);
+        } else if (pad.kind === 'fermenter') {
+          tex = resolveHardwareStationTexture(registry, 'fermenter', machineTiers?.fermenter ?? 0);
+        } else if (pad.kind === 'huller') {
+          tex = resolveHardwareStationTexture(registry, 'huller', machineTiers?.huller ?? 0);
+        } else if (pad.kind === 'green_storage') {
+          tex = resolveHardwareStationTexture(
+            registry,
+            'green_storage',
+            storageTiers?.greenStorage ?? 1
+          );
+        } else {
+          continue;
+        }
+
+        staticShadowSprites.push(
+          createDirectionalGroundShadow(
+            shadowContainer,
+            registry,
+            px,
+            py - 8,
+            52,
+            13,
+            11,
+            5,
+            1.16,
+            1.18,
+            0.38
+          )
+        );
+
+        const sp = new Sprite(tex);
+        sp.anchor.set(0.5, 1.0);
+        sp.scale.set(WORLD_SPRITE_SCALE);
+        sp.position.set(px, py);
+        sp.zIndex = computeSortZIndex(py, -0.1);
+        entityLayer.addChild(sp);
+        staticEntitySprites.push(sp);
+
+        if (pad.kind === 'depulper') {
+          stationHandles.depulper = sp;
+          const badge = new Sprite(registry.badge_ferment_ready);
+          badge.anchor.set(0.5, 1.0);
+          badge.scale.set(WORLD_SPRITE_SCALE);
+          badge.position.set(px, py - 92);
+          badge.visible = false;
+          fxLayer.addChild(badge);
+          stationHandles.depulperBadge = badge;
+        } else if (pad.kind === 'fermenter') {
+          stationHandles.fermenter = sp;
+          const badge = new Sprite(registry.badge_ferment_ready);
+          badge.anchor.set(0.5, 1.0);
+          badge.scale.set(WORLD_SPRITE_SCALE);
+          badge.position.set(px, py - 92);
+          badge.visible = false;
+          fxLayer.addChild(badge);
+          stationHandles.fermenterBadge = badge;
+        } else if (pad.kind === 'huller') {
+          stationHandles.huller = sp;
+          const badge = new Sprite(registry.badge_ferment_ready);
+          badge.anchor.set(0.5, 1.0);
+          badge.scale.set(WORLD_SPRITE_SCALE);
+          badge.position.set(px, py - 92);
+          badge.visible = false;
+          fxLayer.addChild(badge);
+          stationHandles.hullerBadge = badge;
+        } else if (pad.kind === 'green_storage') {
+          stationHandles.greenStorage = sp;
+        }
+      }
+    }
+  }
 
   if (map.id === 'highland_town') {
     for (const bld of map.buildings) {
@@ -345,12 +739,44 @@ export function buildStaticWorldProps(
     }
   }
 
-  // 2. Render tile-anchored props (Farm landmarks, Village street props, Fences, Trees, Bushes)
+  // 2. Render tile-anchored props (Farm landmarks, Village street props, Interior mats, Fences, Trees, Bushes)
   for (let ty = 0; ty < rows; ty++) {
     for (let tx = 0; tx < cols; tx++) {
       const tile = tiles[ty][tx];
       if (tile.prop === 'none' || !tile.propAnchor) continue;
-      if (map.id === 'highland_town' && handledBuildingProps.has(tile.prop)) continue;
+      if (
+        (map.id === 'highland_town' || map.id === 'processing_terrace' || map.isInterior) &&
+        handledBuildingProps.has(tile.prop)
+      ) {
+        continue;
+      }
+
+      if (tile.prop === 'welcome_mat') {
+        // 2-tile-wide woven exit mat centered across (tx .. tx+1) beneath Farmer feet
+        const px = (tx + 1) * TILE_SIZE;
+        const py = (ty + 0.5) * TILE_SIZE;
+        const mat = new Sprite(registry.welcome_mat);
+        mat.anchor.set(0.5, 0.5);
+        mat.scale.set(WORLD_SPRITE_SCALE * 1.85, WORLD_SPRITE_SCALE);
+        mat.position.set(px, py);
+        mat.zIndex = 1;
+        entityLayer.addChild(mat);
+        staticEntitySprites.push(mat);
+        continue;
+      }
+
+      if (tile.prop === 'ribbon_wall') {
+        const px = (tx + 1) * TILE_SIZE;
+        const py = (ty + 0.25) * TILE_SIZE;
+        const rw = new Sprite(registry.ribbon_wall);
+        rw.anchor.set(0.5, 1.0);
+        rw.scale.set(WORLD_SPRITE_SCALE);
+        rw.position.set(px, py);
+        rw.zIndex = 2;
+        entityLayer.addChild(rw);
+        staticEntitySprites.push(rw);
+        continue;
+      }
 
       if (tile.prop === 'cabin_door') {
         const px = (tx + 0.5) * TILE_SIZE + 6;
@@ -406,7 +832,9 @@ export function buildStaticWorldProps(
           )
         );
 
-        const s = new Sprite(registry.roaster);
+        const s = new Sprite(
+          resolveHardwareStationTexture(registry, 'roaster', machineTiers?.roaster ?? 1)
+        );
         s.anchor.set(0.5, 1.0);
         s.scale.set(WORLD_SPRITE_SCALE);
         s.position.set(px, py);
@@ -737,5 +1165,6 @@ export function buildStaticWorldProps(
     roasterSprite,
     dryingShedRoofSprite,
     readyBadgeSprite,
+    stationHandles,
   };
 }

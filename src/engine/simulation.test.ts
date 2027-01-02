@@ -18,6 +18,7 @@ import {
 } from '../data/characterAppearance';
 import {
   CORE_TOOL_ITEM_IDS,
+  InventorySlot,
   addItemToSlots,
   getSlotItemCount,
   sortItemSlots,
@@ -25,16 +26,33 @@ import {
   swapOrMergeSlots,
   transferSlotItem,
 } from '../data/items';
+import {
+  CONSTRUCTIBLE_BUILDING_IDS,
+  ESTATE_BUILDING_BLUEPRINTS,
+  HIGHLAND_INGA_MATURE_DAYS,
+  HIGHLAND_INGA_SAPLING_COST,
+  computeShadeTreeStage,
+} from '../data/estateBuildings';
 import { HILLSIDE_FARM_MAP, getMapLandmarks, getTileFlags } from '../data/maps/hillsideFarm';
 import { HIGHLAND_TOWN_MAP } from '../data/maps/highlandTown';
+import { PROCESSING_TERRACE_MAP } from '../data/maps/processingTerrace';
+import {
+  CABIN_INTERIOR_MAP,
+  GLASSHOUSE_INTERIOR_MAP,
+  ROASTERY_INTERIOR_MAP,
+  WET_MILL_INTERIOR_MAP,
+} from '../data/maps/interiors';
 import {
   WORLD_MAPS,
+  WORLD_MAP_IDS,
   buildTilesFromWorldMap,
   findBuildingAt,
   findMailboxAt,
   findWarpAt,
   getWorldMap,
+  isTileInShadeTreeExclusionZone,
 } from '../data/maps/mapRegistry';
+import { clampCameraBounds, clampCameraZoom, computeDynamicMinZoom } from './cameraMath';
 import {
   REGULAR_IDS,
   REGULARS_CATALOG,
@@ -108,22 +126,49 @@ import {
   getSweetSpotRange,
 } from './roastLogic';
 import {
+  DEFAULT_TUNING,
+  applyTuningPatch,
+  formatTuningAsTypeScript,
+  getTuning,
+  resetTuning,
+  setTuningValue,
+} from '../config/tuning';
+import {
+  NPC_TALK_COURTESY_PAUSE_SEC,
+  createNpcPatrolRuntime,
+  getScheduleBlockIndex,
+  resolveFaceToward,
+  stepAllNpcPatrols,
+} from './npcPatrol';
+import {
   SimulationState,
   STRIDE_FREQ,
   advanceCropsDay,
   advanceDayState,
   advanceEnvironmentDay,
+  advanceFreshnessOnlyDayState,
   advanceMachinesDay,
+  advanceStrideByDelta,
+  buyHighlandOreState,
+  computeFarmerMoveSpeedPx,
+  computeNpcMoveSpeedPx,
   createFarmerLocomotionState,
+  isWithinToolReach,
   recoverCharacterDay,
   resolveFacingDirection,
   stepFarmerLocomotion,
   brewCoffeeState,
   buySeedsState,
+  buyShadeTreeSaplingState,
   buyUpgradeState,
   canPlaceObjectAt,
+  collectDepulperSimState,
   collectDryingRackState,
+  collectFermenterSimState,
+  collectHullerSimState,
+  commissionBuildingState,
   completeRoastState,
+  craftCustomHouseBlendState,
   craftHouseBlendState,
   craftRecipeState,
   createInitialBackpackSlots,
@@ -135,18 +180,66 @@ import {
   formatBuffDuration,
   fulfillOrderState,
   getEquippedSlot,
+  getToolAoETargets,
+  grantAndMatureShadeTreesDevState,
+  isTileShaded,
   isTileWalkable,
   loadDryingRackState,
+  loadFermenterSimState,
   placeObjectAtState,
+  quickStackChestState,
+  quickStackTypedStorageState,
   rakeDryingRackState,
   resolveMovement,
+  runDepulperSimState,
+  runHullerSimState,
   setActiveMapState,
   slotsFromLegacyInventory,
+  sortChestSlotsState,
+  sortTypedStorageState,
   syncDerivedInventory,
   syncSimulationDomains,
+  transferStorageContainerItemState,
+  unlockAllBuildingsDevState,
+  unlockAllHardwareDevState,
   updateCharacterAppearanceState,
+  upgradeMachineTierState,
+  upgradeStorageTierState,
+  upgradeToolTierState,
   worldToTile,
 } from './simulation';
+import {
+  computeSplitTransferQty,
+  consumeGlobalItem,
+  consumeGlobalItemBundle,
+  getGlobalItemBreakdown,
+  peekBestGlobalCoffeeMeta,
+} from '../sim/globalStorage';
+import { buildTileInspectInfo, resolveSmartTapTool } from '../sim/fieldAssist';
+import {
+  MODAL_OPEN_DEBOUNCE_MS,
+  canDismissActiveModal,
+  isAnyFullModalOpen,
+  shouldAdvanceWorldClock,
+} from '../state/gameStore';
+import {
+  HIGHLAND_ORE_PACK_QTY,
+  HIGHLAND_ORE_SHOP_COST,
+  createInitialMachineTiers,
+  getWateringCanMaxWaterForTier,
+} from '../data/hardwareTiers';
+import {
+  CoffeeGrade,
+  computeCoffeeValueMultiplier,
+  describeFreshnessBadge,
+  tickCoffeeFreshnessOneDay,
+} from '../sim/freshness';
+import {
+  computeAnaerobicGaugeState,
+  computeDryingDaysForProcess,
+  createInitialWetMillStations,
+} from '../sim/wetMill';
+import { evaluateCuppingBlend } from '../sim/cupping';
 import {
   BACKPACK_BASE_CAPACITY,
   BACKPACK_LARGE_CAPACITY,
@@ -166,6 +259,7 @@ import {
   MAX_ENERGY,
   MAX_WATER,
   MIN_FEATURE_SIZE,
+  MIN_ZOOM,
   RAKE_ENERGY_COST,
   REPUTATION_GAIN_SPECIALTY,
   REPUTATION_GAIN_STANDARD,
@@ -213,6 +307,7 @@ function makeState(overrides: Partial<SimulationState> = {}): SimulationState {
     },
     wood: 0,
     stone: 0,
+    ore: 0,
     fiber: 0,
     upgrades: {
       largeDryingRack: false,
@@ -1148,7 +1243,7 @@ test('Unified 10-slot hotbar, Tab row-cycling, swap/merge/split, lock-sort, tool
   assert.equal(HOTBAR_SLOTS, 10);
   assert.equal(BACKPACK_BASE_CAPACITY, 10);
   assert.equal(BACKPACK_LARGE_CAPACITY, 20);
-  assert.equal(SAVE_SCHEMA_VERSION, 4);
+  assert.equal(SAVE_SCHEMA_VERSION, 6);
 
   // Input mapping covers 1..0 hotbar, Tab row cycle, and I/B journal toggle
   assert.equal(mapKeyCodeToAction('Digit0'), 'SELECT_HOTBAR_10');
@@ -1627,6 +1722,8 @@ test('Domain lifecycle processors stay isolated and v2 -> v3 + v3 -> v3 saves pr
       extraDryingRacks: {},
       chests: {},
       placedMachines: [],
+      machineTiers: createInitialMachineTiers(),
+      wetMillStations: createInitialWetMillStations(),
     },
     'spring',
     'sunny',
@@ -1657,20 +1754,20 @@ test('Domain lifecycle processors stay isolated and v2 -> v3 + v3 -> v3 saves pr
   assert.equal(rolled.characters.appearance.outfitStyle, 'work_vest');
   assert.equal(rolled.characters.appearance.packStyle, 'none');
 
-  // 3. Schema v4 serialization emits nested domains and round-trips custom CharacterAppearance
-  const rawV4 = serializeFarmSave(rolled, { mode: 'manual', soundVolume: 0.65, muted: false });
-  assert.equal(rawV4.schemaVersion, 4);
-  assert.equal(rawV4.environment.season, rolled.season);
-  assert.equal(rawV4.characters.appearance.hairStyle, 'twin_tails');
-  assert.equal(rawV4.characters.appearance.hatStyle, 'sun_hat');
-  assert.equal(rawV4.characters.appearance.outfitStyle, 'work_vest');
-  assert.equal(rawV4.characters.appearance.packStyle, 'none');
+  // 3. Current schema serialization emits nested domains and round-trips custom CharacterAppearance
+  const rawSave = serializeFarmSave(rolled, { mode: 'manual', soundVolume: 0.65, muted: false });
+  assert.equal(rawSave.schemaVersion, SAVE_SCHEMA_VERSION);
+  assert.equal(rawSave.environment.season, rolled.season);
+  assert.equal(rawSave.characters.appearance.hairStyle, 'twin_tails');
+  assert.equal(rawSave.characters.appearance.hatStyle, 'sun_hat');
+  assert.equal(rawSave.characters.appearance.outfitStyle, 'work_vest');
+  assert.equal(rawSave.characters.appearance.packStyle, 'none');
 
-  const parsedV4 = parseFarmSave(JSON.stringify(rawV4));
-  assert.ok(parsedV4, 'v4 domain-grouped save must parse cleanly');
-  assert.equal(parsedV4.sim.characters?.appearance.hairStyle, 'twin_tails');
-  assert.equal(parsedV4.sim.characters?.appearance.hatColor, 0xd9b574);
-  assert.equal(parsedV4.sim.characters?.appearance.packStyle, 'none');
+  const parsedSave = parseFarmSave(JSON.stringify(rawSave));
+  assert.ok(parsedSave, 'current domain-grouped save must parse cleanly');
+  assert.equal(parsedSave.sim.characters?.appearance.hairStyle, 'twin_tails');
+  assert.equal(parsedSave.sim.characters?.appearance.hatColor, 0xd9b574);
+  assert.equal(parsedSave.sim.characters?.appearance.packStyle, 'none');
 
   // 4. Legacy flat v2 save migrates cleanly into v4 domains with default CharacterAppearance
   const legacyV2Save = {
@@ -1728,9 +1825,10 @@ test('Phase 7A: multi-location map registry, warp landing walkability, and Highl
   const farmTiles = buildTilesFromWorldMap(getWorldMap('hillside_farm'));
   const townTiles = buildTilesFromWorldMap(getWorldMap('highland_town'));
 
-  // Every warp on Hillside Farm must exist, target Highland Town, and land on a walkable tile
-  assert.ok(HILLSIDE_FARM_MAP.warps.length > 0, 'farm must expose east trailhead warps');
-  for (const w of HILLSIDE_FARM_MAP.warps) {
+  // Every east trailhead warp on Hillside Farm must target Highland Town and land on a walkable tile
+  const eastFarmWarps = HILLSIDE_FARM_MAP.warps.filter((w) => w.targetMap === 'highland_town');
+  assert.ok(eastFarmWarps.length > 0, 'farm must expose east trailhead warps');
+  for (const w of eastFarmWarps) {
     assert.equal(findWarpAt(HILLSIDE_FARM_MAP, w.tx, w.ty), w);
     assert.equal(w.targetMap, 'highland_town');
     assert.equal(
@@ -1985,17 +2083,17 @@ test('Phase 7A: Guardrail #3 day-end location reset, global farm crop growth in 
       maren: { friendship: 3, giftedToday: true },
     },
   });
-  const savedV4 = serializeFarmSave(townStateForSave, {
+  const savedMulti = serializeFarmSave(townStateForSave, {
     mode: 'manual',
     soundVolume: 0.7,
     muted: false,
   });
-  assert.equal(savedV4.schemaVersion, 4);
-  assert.equal(savedV4.activeMapId, 'highland_town');
-  assert.equal(savedV4.regularsState.maren.friendship, 3);
-  assert.equal(savedV4.regularsState.maren.giftedToday, true);
+  assert.equal(savedMulti.schemaVersion, SAVE_SCHEMA_VERSION);
+  assert.equal(savedMulti.activeMapId, 'highland_town');
+  assert.equal(savedMulti.regularsState.maren.friendship, 3);
+  assert.equal(savedMulti.regularsState.maren.giftedToday, true);
 
-  const reloaded = parseFarmSave(JSON.stringify(savedV4));
+  const reloaded = parseFarmSave(JSON.stringify(savedMulti));
   assert.ok(reloaded, 'v4 multi-location save must parse cleanly');
   assert.equal(reloaded.sim.activeMapId, 'highland_town');
   assert.equal(reloaded.sim.regularsState?.maren.friendship, 3);
@@ -2183,5 +2281,1388 @@ test('Phase 7.5: classifyFootstepSurface maps farm and village ground materials 
   // Open meadow grass
   assert.equal(classifyFootstepSurface(2, 2, townTiles, HIGHLAND_TOWN_MAP), 'grass');
 });
+
+test('Phase 7.6: distance-driven stridePhase, footplant triggers (0.0 & 0.5), and Caffeinated scaling', () => {
+  const loco = createFarmerLocomotionState('down');
+  const strideLen = DEFAULT_TUNING.farmerStrideLength; // 1.62 tiles
+  const stridePx = strideLen * TILE_SIZE;
+  const footplants: number[] = [];
+
+  // Walk slightly past 2 full strides in small smooth steps -> expect 4 footplants (2 at 0.5, 2 at 0.0)
+  const steps = 160;
+  const totalStrides = 2.01;
+  const dxPerStep = (stridePx * totalStrides) / steps;
+  for (let i = 0; i < steps; i++) {
+    const fp = advanceStrideByDelta(loco, dxPerStep, 0, strideLen, 0.016, 1, 0);
+    if (fp !== 0) footplants.push(fp);
+  }
+  assert.equal(footplants.length, 4, `expected 4 footplants across 2 strides, got ${footplants.length}`);
+  assert.deepEqual(footplants, [2, 1, 2, 1], 'footplants must alternate 0.5 (2) and 0.0 (1) crossings');
+  assert.ok(Math.abs(loco.strideDistance - strideLen * totalStrides) < 1e-6);
+  assert.ok(loco.moveBlend > 0.9);
+
+  // Caffeinated speed scales both ground velocity and stride advancement proportionally (zero skating)
+  const baseSpeed = computeFarmerMoveSpeedPx(false, DEFAULT_TUNING);
+  const caffSpeed = computeFarmerMoveSpeedPx(true, DEFAULT_TUNING);
+  assert.ok(Math.abs(caffSpeed / baseSpeed - DEFAULT_TUNING.caffeinatedSpeedMult) < 1e-9);
+  const npcSpeed = computeNpcMoveSpeedPx(DEFAULT_TUNING);
+  assert.ok(Math.abs(npcSpeed / baseSpeed - DEFAULT_TUNING.npcSpeedRatio) < 1e-9);
+
+  // Velocity near zero settles moveBlend cleanly back to grounded idle stance without advancing strideDistance
+  const distBeforeIdle = loco.strideDistance;
+  for (let i = 0; i < 45; i++) {
+    const fp = advanceStrideByDelta(loco, 0, 0, strideLen, 0.03, 0, 0);
+    assert.equal(fp, 0);
+  }
+  assert.equal(loco.strideDistance, distBeforeIdle);
+  assert.equal(loco.moveBlend, 0);
+});
+
+test('Phase 7.6: strict 1-tile tool reach clamping and one-swing hoe auto-clear of weeds', () => {
+  // Reach helper enforces Chebyshev <= 1 AND Euclidean <= toolReachTiles
+  assert.equal(isWithinToolReach(10, 10, 10, 10, 1.45), true);
+  assert.equal(isWithinToolReach(10, 10, 11, 10, 1.45), true);
+  assert.equal(isWithinToolReach(10, 10, 11, 11, 1.45), true); // sqrt(2) = 1.414 <= 1.45
+  assert.equal(isWithinToolReach(10, 10, 11, 11, 1.25), false); // strict tighter reach excludes diagonal
+  assert.equal(isWithinToolReach(10, 10, 12, 10, 1.45), false); // 2 tiles away strictly blocked
+  assert.equal(isWithinToolReach(10, 10, 12, 10, 2.5), false); // Chebyshev > 1 always rejected
+
+  // Equip Hoe (col 1 in starter hotbar) and test strict 1-tile clamp in executeEquippedSlotAt
+  const base = makeState({
+    backpackSlots: createInitialBackpackSlots(),
+    activeHotbarRow: 0,
+    activeHotbarCol: 1,
+  });
+  const farRes = executeEquippedSlotAt(base, 14, 8, 'down', { tx: 10, ty: 8 });
+  assert.equal(farRes.kind, 'noop', 'Hoe must not till a tile 4 tiles away when playerTile is provided');
+  assert.equal(farRes.nextState.tiles[8][14].soil, 'none');
+
+  // Adjacent Hoe swing on a weed clutter tile auto-clears weed + tills soil in one action
+  const tilesWithWeed = base.tiles.map((row) => row.map((t) => ({ ...t })));
+  tilesWithWeed[8][14] = {
+    ...tilesWithWeed[8][14],
+    terrain: 'meadow',
+    plantable: true,
+    soil: 'none',
+    cropStage: null,
+    clutter: 'weed',
+  };
+  const weedState = makeState({
+    backpackSlots: createInitialBackpackSlots(),
+    tiles: tilesWithWeed,
+    activeHotbarRow: 0,
+    activeHotbarCol: 1,
+  });
+  const clearTillRes = executeEquippedSlotAt(weedState, 14, 8, 'right', { tx: 13, ty: 8 });
+  assert.equal(clearTillRes.kind, 'till');
+  assert.equal(clearTillRes.clearedGrass, true);
+  assert.equal(clearTillRes.nextState.tiles[8][14].clutter, 'none');
+  assert.equal(clearTillRes.nextState.tiles[8][14].soil, 'dry');
+
+  // Hoe still does NOT break boulders (Pickaxe required)
+  const tilesWithBoulder = base.tiles.map((row) => row.map((t) => ({ ...t })));
+  tilesWithBoulder[8][14] = {
+    ...tilesWithBoulder[8][14],
+    terrain: 'meadow',
+    plantable: true,
+    soil: 'none',
+    cropStage: null,
+    clutter: 'boulder',
+  };
+  const boulderState = makeState({
+    backpackSlots: createInitialBackpackSlots(),
+    tiles: tilesWithBoulder,
+    activeHotbarRow: 0,
+    activeHotbarCol: 1,
+  });
+  const boulderRes = executeEquippedSlotAt(boulderState, 14, 8, 'right', { tx: 13, ty: 8 });
+  assert.equal(boulderRes.kind, 'noop');
+  assert.equal(boulderRes.nextState.tiles[8][14].clutter, 'boulder');
+});
+
+test('Phase 7.6: NPC patrol state machine, obstacle-free town corridors, yielding, turn-to-face & social beats', () => {
+  const townTiles = buildTilesFromWorldMap(HIGHLAND_TOWN_MAP);
+
+  // 1. Exhaustive walkability audit: EVERY patrol stop & axis-aligned corridor segment across all 5 regulars
+  for (const id of REGULAR_IDS) {
+    const def = REGULARS_CATALOG[id];
+    for (let bIdx = 0; bIdx < def.patrolBlocks.length; bIdx++) {
+      const block = def.patrolBlocks[bIdx];
+      assert.ok(block.stops.length >= 2 && block.stops.length <= 4, `${id} block ${bIdx} must have 2-4 stops`);
+      for (let sIdx = 0; sIdx < block.stops.length; sIdx++) {
+        const cur = block.stops[sIdx];
+        assert.equal(
+          isTileWalkable(townTiles, cur.tx, cur.ty, []),
+          true,
+          `${id} block ${bIdx} stop ${sIdx} (${cur.tx},${cur.ty}) must be walkable`
+        );
+        if (sIdx > 0) {
+          const prev = block.stops[sIdx - 1];
+          assert.ok(
+            prev.tx === cur.tx || prev.ty === cur.ty,
+            `${id} block ${bIdx} segment ${sIdx - 1}->${sIdx} must be strictly axis-aligned`
+          );
+          const stepX = Math.sign(cur.tx - prev.tx);
+          const stepY = Math.sign(cur.ty - prev.ty);
+          let cx = prev.tx;
+          let cy = prev.ty;
+          while (cx !== cur.tx || cy !== cur.ty) {
+            cx += stepX;
+            cy += stepY;
+            assert.equal(
+              isTileWalkable(townTiles, cx, cy, []),
+              true,
+              `${id} block ${bIdx} corridor tile (${cx},${cy}) must be obstacle-free`
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Deterministic patrol transition idle_pause -> strolling -> idle_pause with distance-driven stride
+  const maren = createNpcPatrolRuntime(REGULARS_CATALOG.maren, 8 * 60, 42);
+  assert.equal(maren.state, 'idle_pause');
+  assert.equal(getScheduleBlockIndex(REGULARS_CATALOG.maren, 8 * 60), 0);
+  let sawStroll = false;
+  for (let i = 0; i < 400; i++) {
+    stepAllNpcPatrols([maren], 0.05, 8 * 60, 0, 0, null, DEFAULT_TUNING);
+    const curState: string = maren.state;
+    if (curState === 'strolling') sawStroll = true;
+  }
+  assert.equal(sawStroll, true, 'NPC must transition from idle_pause into strolling');
+  assert.ok(maren.locomotion.strideDistance > 0, 'Strolling NPC must accumulate distance-driven stride');
+
+  // 3. Talking to player immediately pauses patrol, turns NPC to face Farmer, and holds 1.5s courtesy pause on close
+  const farEastPlayerX = maren.x + TILE_SIZE * 2;
+  const farEastPlayerY = maren.y;
+  stepAllNpcPatrols([maren], 0.05, 8 * 60, farEastPlayerX, farEastPlayerY, 'maren', DEFAULT_TUNING);
+  assert.equal(maren.state, 'talking_to_player');
+  assert.equal(maren.facing, resolveFaceToward(maren.x, maren.y, farEastPlayerX, farEastPlayerY));
+
+  stepAllNpcPatrols([maren], 0.05, 8 * 60, farEastPlayerX, farEastPlayerY, null, DEFAULT_TUNING);
+  assert.equal(maren.state, 'idle_pause');
+  assert.ok(
+    Math.abs(maren.pauseTimer - NPC_TALK_COURTESY_PAUSE_SEC) < 1e-6,
+    'Closing dialogue must trigger a 1.5s courtesy pause'
+  );
+
+  // 4. Seamless schedule-block transition walks instead of teleporting on-screen
+  const prevX = maren.x;
+  const prevY = maren.y;
+  stepAllNpcPatrols([maren], 0.05, 11 * 60, 0, 0, null, DEFAULT_TUNING);
+  assert.equal(maren.transitioningBlock, true);
+  assert.equal(maren.targetBlockIndex, 1);
+  assert.equal(maren.state, 'strolling');
+  assert.ok(
+    Math.hypot(maren.x - prevX, maren.y - prevY) < TILE_SIZE * 0.5,
+    'Schedule transition must walk smoothly instead of teleporting'
+  );
+
+  // 5. Soft player yielding when Farmer blocks < 1.1 tiles ahead along patrol path
+  const rowan = createNpcPatrolRuntime(REGULARS_CATALOG.rowan, 8 * 60, 7);
+  rowan.state = 'strolling';
+  rowan.pathBuf[0].tx = rowan.tx - 2;
+  rowan.pathBuf[0].ty = rowan.ty;
+  rowan.pathLen = 1;
+  rowan.pathCursor = 0;
+  rowan.yieldCooldown = 0;
+  rowan.yieldTimer = 0;
+  stepAllNpcPatrols(
+    [rowan],
+    0.05,
+    8 * 60,
+    rowan.x - TILE_SIZE * 0.7,
+    rowan.y,
+    null,
+    DEFAULT_TUNING
+  );
+  assert.ok(rowan.yieldTimer >= 1.0 && rowan.yieldTimer <= 2.0, 'NPC must softly yield 1-2s when player blocks ahead');
+
+  // 6. Social beat between two nearby paused regulars within 2.5 tiles
+  const sora = createNpcPatrolRuntime(REGULARS_CATALOG.sora, 12 * 60, 9);
+  const gideon = createNpcPatrolRuntime(REGULARS_CATALOG.gideon, 12 * 60, 11);
+  sora.state = 'idle_pause';
+  gideon.state = 'idle_pause';
+  sora.transitioningBlock = false;
+  gideon.transitioningBlock = false;
+  sora.socialCooldown = 0;
+  gideon.socialCooldown = 0;
+  sora.x = 25 * TILE_SIZE + 32;
+  sora.y = 19 * TILE_SIZE + 32;
+  gideon.x = 26 * TILE_SIZE + 32;
+  gideon.y = 19 * TILE_SIZE + 32;
+  stepAllNpcPatrols([sora, gideon], 0.05, 12 * 60, 0, 0, null, DEFAULT_TUNING);
+  assert.equal(sora.state, 'socializing');
+  assert.equal(gideon.state, 'socializing');
+  assert.equal(sora.facing, 'right');
+  assert.equal(gideon.facing, 'left');
+  assert.equal(sora.activeEmote, 'chat_dots');
+  assert.equal(gideon.activeEmote, 'chat_smile');
+});
+
+test('Phase 7.6: tuning config clamping, live updates, SteppedClock dynamic rates, and TS export', () => {
+  resetTuning();
+  assert.deepEqual(getTuning(), DEFAULT_TUNING);
+
+  // Clamping out-of-range values safely
+  setTuningValue('farmerBaseSpeed', 99);
+  assert.equal(getTuning().farmerBaseSpeed, 5.0);
+  setTuningValue('toolReachTiles', 0.1);
+  assert.equal(getTuning().toolReachTiles, 1.0);
+
+  applyTuningPatch({ charStepFps: 10, toolSwingDurationMs: 360 });
+  assert.equal(getTuning().charStepFps, 10);
+  assert.equal(getTuning().toolSwingDurationMs, 360);
+
+  // Export produces valid TypeScript DEFAULT_TUNING snippet
+  const tsSnippet = formatTuningAsTypeScript(getTuning());
+  assert.ok(tsSnippet.includes('export const DEFAULT_TUNING: Readonly<TuningConfig> = {'));
+  assert.ok(tsSnippet.includes('toolSwingDurationMs: 360,'));
+  assert.ok(tsSnippet.includes('charStepFps: 10,'));
+
+  // SteppedClock honors live dynamic FPS rates
+  const clock = new SteppedClock('stepped');
+  clock.setRates(12, 10, 8, 6);
+  clock.advance(0.11);
+  assert.equal(clock.charTicked, true);
+  assert.ok(Math.abs(clock.charStep - 0.1) < 1e-6);
+
+  // F9 input action maps cleanly to TOGGLE_DEV_TUNING
+  assert.equal(mapKeyCodeToAction('F9'), 'TOGGLE_DEV_TUNING');
+
+  resetTuning();
+  assert.deepEqual(getTuning(), DEFAULT_TUNING);
+});
+
+test('Phase 8A-1: dynamic minZoom & camera bounds prevent empty border void across all map sizes and viewports', () => {
+  const viewports = [
+    { name: '16:9 desktop', w: 1920, h: 1080 },
+    { name: '21:9 ultrawide', w: 2560, h: 1080 },
+    { name: '4:3 tablet', w: 1024, h: 768 },
+    { name: '9:16 portrait mobile', w: 390, h: 844 },
+  ];
+  const sampleMaps = [
+    HIGHLAND_TOWN_MAP,
+    PROCESSING_TERRACE_MAP,
+    HILLSIDE_FARM_MAP,
+    CABIN_INTERIOR_MAP,
+    GLASSHOUSE_INTERIOR_MAP,
+  ];
+
+  for (const map of sampleMaps) {
+    const mapW = map.cols * TILE_SIZE;
+    const mapH = map.rows * TILE_SIZE;
+    for (const vp of viewports) {
+      const minZ = computeDynamicMinZoom(vp.w, vp.h, mapW, mapH);
+      // Viewport scaled by minZ must never exceed map dimensions on either axis
+      assert.ok(
+        vp.w / minZ <= mapW + 1e-6,
+        `${map.id} @ ${vp.name}: horizontal viewport ${vp.w / minZ} exceeds mapW ${mapW}`
+      );
+      assert.ok(
+        vp.h / minZ <= mapH + 1e-6,
+        `${map.id} @ ${vp.name}: vertical viewport ${vp.h / minZ} exceeds mapH ${mapH}`
+      );
+
+      // Clamping an extreme zoom-out request (0.2) must lift cleanly to >= minZ
+      const clampedZ = clampCameraZoom(0.2, minZ, DEFAULT_TUNING.maxZoom);
+      assert.ok(clampedZ >= minZ - 1e-9, `${map.id} @ ${vp.name}: clampedZ ${clampedZ} < minZ ${minZ}`);
+
+      // Camera bounds tested at extreme corners (-5000, -5000) and (+99999, +99999)
+      for (const [rawX, rawY] of [
+        [-5000, -5000],
+        [99999, 99999],
+      ]) {
+        const c = clampCameraBounds(rawX, rawY, vp.w, vp.h, mapW, mapH, clampedZ, MIN_ZOOM, DEFAULT_TUNING.maxZoom);
+        const halfW = vp.w / (2 * c.zoom);
+        const halfH = vp.h / (2 * c.zoom);
+        assert.ok(c.x - halfW >= -1e-4, `${map.id} @ ${vp.name}: left edge void (${c.x - halfW})`);
+        assert.ok(c.x + halfW <= mapW + 1e-4, `${map.id} @ ${vp.name}: right edge void (${c.x + halfW} > ${mapW})`);
+        assert.ok(
+          c.y - halfH >= -1e-4,
+          `${map.id} @ ${vp.name}: top edge void (${c.y - halfH} < 0)`
+        );
+        assert.ok(
+          c.y + halfH <= mapH + 1e-4,
+          `${map.id} @ ${vp.name}: bottom edge void (${c.y + halfH} > ${mapH})`
+        );
+      }
+    }
+  }
+});
+
+test('Phase 8A-1: 7-map registry, warp symmetry, Guardrail #1 interior entry offset & wake-inside-cabin', () => {
+  assert.equal(WORLD_MAP_IDS.length, 7);
+  assert.equal(PROCESSING_TERRACE_MAP.cols, 32);
+  assert.equal(PROCESSING_TERRACE_MAP.rows, 20);
+  assert.equal(CABIN_INTERIOR_MAP.cols, 12);
+  assert.equal(CABIN_INTERIOR_MAP.rows, 10);
+  assert.equal(WET_MILL_INTERIOR_MAP.cols, 14);
+  assert.equal(WET_MILL_INTERIOR_MAP.rows, 10);
+  assert.equal(GLASSHOUSE_INTERIOR_MAP.cols, 16);
+  assert.equal(GLASSHOUSE_INTERIOR_MAP.rows, 12);
+  assert.equal(ROASTERY_INTERIOR_MAP.cols, 14);
+  assert.equal(ROASTERY_INTERIOR_MAP.rows, 10);
+
+  const tilesByMap = Object.fromEntries(
+    WORLD_MAP_IDS.map((id) => [id, buildTilesFromWorldMap(getWorldMap(id))])
+  );
+
+  // Every warp across all 7 maps must land on a strictly walkable tile that is NOT a walk-trigger return warp
+  for (const mapId of WORLD_MAP_IDS) {
+    const map = getWorldMap(mapId);
+    for (const w of map.warps) {
+      const destMap = getWorldMap(w.targetMap);
+      const destTiles = tilesByMap[w.targetMap];
+      assert.equal(
+        isTileWalkable(destTiles, w.targetTx, w.targetTy),
+        true,
+        `${mapId} warp (${w.tx},${w.ty}) -> ${w.targetMap} (${w.targetTx},${w.targetTy}) must land on walkable tile`
+      );
+      assert.equal(
+        findWarpAt(destMap, w.targetTx, w.targetTy, 'walk'),
+        null,
+        `${mapId} warp -> ${w.targetMap} (${w.targetTx},${w.targetTy}) must not bounce back immediately on a walk warp`
+      );
+
+      // Guardrail #1: every interior entry spawns strictly 1 tile north of the exit mat facing 'up'
+      if (destMap.isInterior) {
+        assert.equal(w.triggerMode, 'interact', `${mapId} -> ${destMap.id} doorway must require interact`);
+        assert.equal(w.arrivalFacing, 'up', `${destMap.id} entry must face 'up'`);
+        const matBelow = findWarpAt(destMap, w.targetTx, w.targetTy + 1, 'walk');
+        assert.ok(
+          matBelow,
+          `Guardrail #1: ${destMap.id} entry (${w.targetTx},${w.targetTy}) must sit 1 tile north of an auto-exit mat`
+        );
+      }
+    }
+  }
+
+  // Morning wake-up inside Cabin beside the bed
+  assert.ok(CABIN_INTERIOR_MAP.wakeSpawnTile);
+  assert.equal(
+    isTileWalkable(
+      tilesByMap.cabin_interior,
+      CABIN_INTERIOR_MAP.wakeSpawnTile!.tx,
+      CABIN_INTERIOR_MAP.wakeSpawnTile!.ty
+    ),
+    true
+  );
+
+  // Cabin doorway triggers warp into cabin_interior (not SleepModal directly)
+  const farmState = makeState();
+  const doorHit = executeEquippedSlotAt(
+    farmState,
+    landmarks.cabinDoor.tx,
+    landmarks.cabinDoor.ty,
+    'up',
+    { tx: landmarks.cabinDoor.tx, ty: landmarks.cabinDoor.ty + 1 }
+  );
+  assert.equal(doorHit.kind, 'enter_building');
+  assert.equal(doorHit.warpTarget?.targetMap, 'cabin_interior');
+  assert.equal(doorHit.openSleepModal, undefined);
+
+  // Inside cabin_interior, interacting with Bed opens SleepModal and Desk opens Field Journal
+  const cabinState = setActiveMapState(farmState, 'cabin_interior');
+  const bedHit = executeEquippedSlotAt(cabinState, 2, 3, 'left', { tx: 3, ty: 3 });
+  assert.equal(bedHit.openSleepModal, true);
+  const deskHit = executeEquippedSlotAt(cabinState, 9, 5, 'right', { tx: 8, ty: 5 });
+  assert.equal(deskHit.openJournalModal, true);
+});
+
+test('Phase 8A-1: multi-day building construction (2d/3d/4d), Guardrail #3 dawn completion notice, and Dev unlock', () => {
+  let state = makeState({ coins: 10000 });
+  let richSlots = addItemToSlots(state.backpackSlots, 'wood', 300).slots;
+  richSlots = addItemToSlots(richSlots, 'stone', 200).slots;
+  state = syncSimulationDomains({ ...state, backpackSlots: richSlots });
+
+  // Commission all 3 West Terrace buildings
+  for (const id of CONSTRUCTIBLE_BUILDING_IDS) {
+    const res = commissionBuildingState(state, id);
+    assert.equal(res.ok, true, `commissioning ${id} should succeed`);
+    state = res.nextState;
+    assert.equal(state.buildingsState[id].status, 'constructing');
+    assert.equal(state.buildingsState[id].daysRemaining, ESTATE_BUILDING_BLUEPRINTS[id].buildDays);
+  }
+
+  // While constructing on processing_terrace, interacting with Wet Mill doorway reports days left instead of warping
+  let terraceState = setActiveMapState(state, 'processing_terrace');
+  const wetMillBlocked = executeEquippedSlotAt(terraceState, 21, 6, 'up', { tx: 21, ty: 7 });
+  assert.equal(wetMillBlocked.warpTarget, undefined);
+  assert.ok(wetMillBlocked.floatingText?.includes('Under Construction'));
+
+  // Day +1: none finished yet (1d, 2d, 3d remaining)
+  const d1 = advanceDayState(terraceState, () => 0.25, { wakeMapId: 'cabin_interior' });
+  assert.equal(d1.completedBuildings.length, 0);
+  assert.equal(d1.nextState.activeMapId, 'cabin_interior');
+  assert.equal(d1.nextState.buildingsState.wet_mill.daysRemaining, 1);
+  assert.equal(d1.nextState.buildingsState.roastery.daysRemaining, 2);
+  assert.equal(d1.nextState.buildingsState.glasshouse.daysRemaining, 3);
+
+  // Day +2: Wet Mill completes! (Guardrail #3 dawn completion notice)
+  const d2 = advanceDayState(d1.nextState, () => 0.25, { wakeMapId: 'cabin_interior' });
+  assert.deepEqual(d2.completedBuildings, ['wet_mill']);
+  assert.equal(d2.nextState.buildingsState.wet_mill.status, 'built');
+  assert.equal(d2.nextState.buildingsState.roastery.status, 'constructing');
+
+  // Day +3: Roastery completes!
+  const d3 = advanceDayState(d2.nextState, () => 0.25, { wakeMapId: 'cabin_interior' });
+  assert.deepEqual(d3.completedBuildings, ['roastery']);
+  assert.equal(d3.nextState.buildingsState.roastery.status, 'built');
+
+  // Day +4: Glasshouse completes!
+  const d4 = advanceDayState(d3.nextState, () => 0.25, { wakeMapId: 'cabin_interior' });
+  assert.deepEqual(d4.completedBuildings, ['glasshouse']);
+  assert.equal(d4.nextState.buildingsState.glasshouse.status, 'built');
+
+  // Built Wet Mill doorway now warps into wet_mill_interior
+  terraceState = setActiveMapState(d4.nextState, 'processing_terrace');
+  const wetMillEnter = executeEquippedSlotAt(terraceState, 21, 6, 'up', { tx: 21, ty: 7 });
+  assert.equal(wetMillEnter.warpTarget?.targetMap, 'wet_mill_interior');
+
+  // Dev Drawer instant unlock builds all 3 immediately from fresh state
+  const fresh = makeState();
+  const devUnlocked = unlockAllBuildingsDevState(fresh);
+  for (const id of CONSTRUCTIBLE_BUILDING_IDS) {
+    assert.equal(devUnlocked.buildingsState[id].status, 'built');
+  }
+});
+
+test('Phase 8A-1: Glasshouse 60 raised-bed tiles, stone trough refill & climate-controlled rain isolation', () => {
+  const ghTiles = buildTilesFromWorldMap(GLASSHOUSE_INTERIOR_MAP);
+  let plantableCount = 0;
+  for (let ty = 0; ty < ghTiles.length; ty++) {
+    for (let tx = 0; tx < ghTiles[ty].length; tx++) {
+      if (ghTiles[ty][tx].plantable) plantableCount++;
+    }
+  }
+  assert.equal(plantableCount, 60, 'Glasshouse must contain exactly 60 tillable raised-bed tiles');
+  assert.equal(GLASSHOUSE_INTERIOR_MAP.isClimateControlled, true);
+
+  // Till a tile inside Glasshouse (bed top-left: 2, 3) & test Stone Water Trough refill at (7, 2)
+  let state = setActiveMapState(
+    makeState({
+      backpackSlots: createInitialBackpackSlots(),
+      activeHotbarRow: 0,
+      activeHotbarCol: 1, // Hoe
+      waterLevel: 10,
+    }),
+    'glasshouse_interior'
+  );
+  const tillRes = executeEquippedSlotAt(state, 2, 3, 'down', { tx: 2, ty: 2 });
+  assert.equal(tillRes.kind, 'till');
+  state = tillRes.nextState;
+  assert.equal(state.tiles[3][2].soil, 'dry');
+
+  // Refill watering can (col 2) at indoor stone water trough (7, 2)
+  state = { ...state, activeHotbarCol: 2 };
+  const refillRes = executeEquippedSlotAt(state, 7, 2, 'up', { tx: 7, ty: 3 });
+  assert.equal(refillRes.kind, 'refill');
+  state = refillRes.nextState;
+  assert.equal(state.waterLevel, state.maxWaterLevel);
+
+  // Overnight rainy rollover: outdoor Hillside Farm tilled soil gets wet, Glasshouse climate-controlled soil stays dry
+  state = syncSimulationDomains({ ...state, tomorrowWeather: 'rainy' });
+  const nextMorning = advanceDayState(state, () => 0.1, { wakeMapId: 'cabin_interior' }).nextState;
+  assert.equal(nextMorning.weather, 'rainy');
+  assert.equal(
+    nextMorning.locations.glasshouse_interior.tiles[3][2].soil,
+    'dry',
+    'outdoor rain must NOT water climate-controlled Glasshouse beds'
+  );
+  // Outdoor Hillside Farm starter tilled soil (10, 7) must be watered by rain
+  const farmSoil = nextMorning.locations.hillside_farm.tiles[7][10].soil;
+  assert.equal(farmSoil, 'wet', 'outdoor farm tilled soil must be watered by outdoor rain');
+});
+
+test('Phase 8A-1: Highland Inga 4-day maturation, 3x3 dappled isTileShaded math, Guardrail #2 exclusions & v4->v5 migration', () => {
+  // 1. Buy sapling & verify stage progression
+  assert.equal(computeShadeTreeStage(0), 'sapling');
+  assert.equal(computeShadeTreeStage(1), 'sapling');
+  assert.equal(computeShadeTreeStage(2), 'young');
+  assert.equal(computeShadeTreeStage(3), 'young');
+  assert.equal(computeShadeTreeStage(HIGHLAND_INGA_MATURE_DAYS), 'mature');
+
+  let state = makeState({ coins: 500 });
+  const buyRes = buyShadeTreeSaplingState(state, 2);
+  assert.equal(buyRes.ok, true);
+  assert.equal(buyRes.nextState.coins, 500 - HIGHLAND_INGA_SAPLING_COST * 2);
+  state = buyRes.nextState;
+
+  // 2. Guardrail #2: Exclusion zones reject planting inside building lots, doorway tiles & bridge warps
+  assert.equal(isTileInShadeTreeExclusionZone(PROCESSING_TERRACE_MAP, 21, 5), true); // Wet Mill lot
+  assert.equal(isTileInShadeTreeExclusionZone(PROCESSING_TERRACE_MAP, 21, 7), true); // Wet Mill doorway
+  assert.equal(isTileInShadeTreeExclusionZone(PROCESSING_TERRACE_MAP, 30, 9), true); // East bridge warp approach
+  assert.equal(isTileInShadeTreeExclusionZone(PROCESSING_TERRACE_MAP, 18, 14), false); // Open SE yard
+
+  let terrace = setActiveMapState(state, 'processing_terrace');
+  // Attempt planting on Wet Mill doorway clearance (21, 7) -> strictly blocked
+  assert.equal(canPlaceObjectAt(terrace, 'highland_inga_sapling', 21, 7), false);
+  // Attempt planting on valid open SE yard tile (18, 14) -> allowed
+  assert.equal(canPlaceObjectAt(terrace, 'highland_inga_sapling', 18, 14), true);
+
+  const planted = placeObjectAtState(terrace, 'highland_inga_sapling', 18, 14, { tx: 17, ty: 14 });
+  assert.equal(planted.ok, true);
+  terrace = planted.nextState;
+  assert.equal(terrace.shadeTrees.length, 1);
+
+  // Sapling does NOT cast shade yet (daysGrown = 0 < 4)
+  assert.equal(isTileShaded(terrace, 'processing_terrace', 19, 14), false);
+
+  // Advance 4 days -> tree reaches mature canopy and activates 3x3 shade (8 neighbors, trunk excluded)
+  let sim = terrace;
+  for (let d = 0; d < HIGHLAND_INGA_MATURE_DAYS; d++) {
+    sim = advanceDayState(sim, () => 0.3, { wakeMapId: 'cabin_interior' }).nextState;
+  }
+  assert.equal(computeShadeTreeStage(sim.shadeTrees[0].daysGrown), 'mature');
+  assert.equal(isTileShaded(sim, 'processing_terrace', 18, 14), false, 'trunk tile itself is not shaded');
+  assert.equal(isTileShaded(sim, 'processing_terrace', 17, 13), true, 'NW neighbor must be shaded');
+  assert.equal(isTileShaded(sim, 'processing_terrace', 19, 15), true, 'SE neighbor must be shaded');
+  assert.equal(isTileShaded(sim, 'processing_terrace', 20, 14), false, '2 tiles away must not be shaded');
+  assert.equal(isTileShaded(sim, 'hillside_farm', 19, 14), false, 'shade must not bleed across maps');
+
+  // Dev helper grants saplings & matures existing trees instantly
+  const devShade = grantAndMatureShadeTreesDevState(terrace);
+  assert.equal(devShade.shadeTrees[0].daysGrown >= HIGHLAND_INGA_MATURE_DAYS, true);
+  assert.equal(isTileShaded(devShade, 'processing_terrace', 19, 14), true);
+
+  // 3. Lossless v6 save round-trip preserves buildingsState, shadeTrees & all 7 locations
+  const savedV5 = serializeFarmSave(sim, { mode: 'manual', soundVolume: 0.75, muted: false });
+  assert.equal(savedV5.schemaVersion, 6);
+  assert.equal(savedV5.shadeTrees.length, 1);
+  assert.ok(savedV5.locations.processing_terrace);
+  assert.ok(savedV5.locations.glasshouse_interior);
+
+  const parsedV5 = parseFarmSave(JSON.stringify(savedV5));
+  assert.ok(parsedV5, 'v6 save must parse cleanly');
+  assert.equal(parsedV5.sim.shadeTrees?.length, 1);
+  assert.equal(parsedV5.sim.shadeTrees?.[0].daysGrown, HIGHLAND_INGA_MATURE_DAYS);
+  assert.equal(parsedV5.sim.buildingsState?.cabin.status, 'built');
+  assert.ok(parsedV5.sim.locations?.glasshouse_interior);
+
+  // 4. Legacy v4 save (only hillside_farm + highland_town, no v5 building/shade fields) migrates cleanly to v6
+  const legacyV4 = {
+    ...savedV5,
+    schemaVersion: 4,
+    locations: {
+      hillside_farm: savedV5.locations.hillside_farm,
+      highland_town: savedV5.locations.highland_town,
+    },
+    structures: {
+      ...savedV5.structures,
+      buildingsState: undefined,
+      shadeTrees: undefined,
+    },
+  } as Record<string, unknown>;
+  delete legacyV4.buildingsState;
+  delete legacyV4.shadeTrees;
+
+  const migratedV5 = parseFarmSave(JSON.stringify(legacyV4));
+  assert.ok(migratedV5, 'legacy v4 save must migrate cleanly to v6');
+  assert.equal(migratedV5.sim.buildingsState?.cabin.status, 'built');
+  assert.equal(migratedV5.sim.buildingsState?.wet_mill.status, 'unbuilt');
+  assert.deepEqual(migratedV5.sim.shadeTrees, []);
+  assert.ok(migratedV5.sim.locations?.processing_terrace);
+  assert.ok(migratedV5.sim.locations?.cabin_interior);
+  assert.ok(migratedV5.sim.locations?.glasshouse_interior);
+
+  // 5. Phase 8A-1 scale budget specs pass validation
+  assert.ok(ASSET_SCALE_SPECS.wet_mill_barn);
+  assert.ok(ASSET_SCALE_SPECS.glasshouse_ext);
+  assert.ok(ASSET_SCALE_SPECS.roastery_shed);
+  assert.ok(ASSET_SCALE_SPECS.highland_inga);
+  assert.doesNotThrow(() => assertScaleBudgetValid(ASSET_SCALE_SPECS));
+});
+
+test('Phase 8A-2: Freshness Engine curves, Cozy floor, Oak Cask 7d Barrel-Aged, Valve/Vacuum preservation & Guardrail #1 rollover order', () => {
+  // 1. Fresh Cherries (2d peak, then step down 1 grade/day, flooring at stale in cozy mode)
+  let cherry: { grade: CoffeeGrade; ageDays: number } = { grade: 'specialty', ageDays: 0 };
+  for (let d = 1; d <= 2; d++) {
+    const r = tickCoffeeFreshnessOneDay('cherry', cherry, 'backpack', 'cozy');
+    cherry = { grade: r.next.grade, ageDays: r.next.ageDays };
+    assert.equal(cherry.grade, 'specialty', `Day ${d} cherry should stay Specialty`);
+  }
+  const chDay3 = tickCoffeeFreshnessOneDay('cherry', cherry, 'backpack', 'cozy');
+  assert.equal(chDay3.next.grade, 'fine');
+  const chDay4 = tickCoffeeFreshnessOneDay('cherry', chDay3.next, 'backpack', 'cozy');
+  assert.equal(chDay4.next.grade, 'standard');
+  const chDay5 = tickCoffeeFreshnessOneDay('cherry', chDay4.next, 'backpack', 'cozy');
+  assert.equal(chDay5.next.grade, 'stale');
+  assert.equal(chDay5.deleted, false);
+  // Cozy floor never deletes; realistic hook flags deletion past stale
+  const chDay6Cozy = tickCoffeeFreshnessOneDay('cherry', chDay5.next, 'backpack', 'cozy');
+  assert.equal(chDay6Cozy.next.grade, 'stale');
+  assert.equal(chDay6Cozy.deleted, false);
+  const chDay6Real = tickCoffeeFreshnessOneDay('cherry', chDay5.next, 'backpack', 'realistic');
+  assert.equal(chDay6Real.deleted, true);
+
+  // 2. Green Beans: 14d stable in burlap, Hermetic Drum freeze, and 7d Oak Aging Cask -> Barrel-Aged
+  let burlap: { grade: CoffeeGrade; ageDays: number } = { grade: 'fine', ageDays: 0 };
+  for (let d = 0; d < 14; d++) {
+    const r = tickCoffeeFreshnessOneDay('green', burlap, 'burlap_sack', 'cozy');
+    burlap = { grade: r.next.grade, ageDays: r.next.ageDays };
+  }
+  assert.equal(burlap.grade, 'fine', 'Day 14 green bean stays Fine');
+  const burlapDay15 = tickCoffeeFreshnessOneDay('green', burlap, 'burlap_sack', 'cozy');
+  assert.equal(burlapDay15.next.grade, 'standard', 'Day 15 green bean steps down 1 grade');
+
+  const hermetic = tickCoffeeFreshnessOneDay('green', { grade: 'specialty', ageDays: 14 }, 'hermetic_drum', 'cozy');
+  assert.equal(hermetic.next.grade, 'specialty');
+  assert.equal(hermetic.next.ageDays, 14);
+  assert.equal(hermetic.next.hermeticSealed, true);
+
+  let cask: { grade: CoffeeGrade; ageDays: number; caskDays: number; barrelAged: boolean } = {
+    grade: 'fine',
+    ageDays: 0,
+    caskDays: 0,
+    barrelAged: false,
+  };
+  for (let d = 1; d <= 6; d++) {
+    const r = tickCoffeeFreshnessOneDay('green', cask, 'oak_cask', 'cozy');
+    cask = {
+      grade: r.next.grade,
+      ageDays: r.next.ageDays,
+      caskDays: r.next.caskDays,
+      barrelAged: r.next.barrelAged,
+    };
+    assert.equal(cask.barrelAged, false);
+  }
+  const caskDay7 = tickCoffeeFreshnessOneDay('green', cask, 'oak_cask', 'cozy');
+  assert.equal(caskDay7.next.barrelAged, true);
+  assert.equal(caskDay7.becameBarrelAged, true);
+
+  // 3. Roasted Coffee degassing bell curve (Day 0 degas -> Days 1-4 Peak Rested -> Day 5+ fade)
+  const freshBadge = describeFreshnessBadge('roasted', { ageDays: 0, grade: 'specialty' }, 'kraft_bag');
+  assert.equal(freshBadge?.label, 'Fresh · Rest 1d');
+  assert.equal(freshBadge?.isPeakRested, false);
+
+  const day1 = tickCoffeeFreshnessOneDay('roasted', { grade: 'specialty', ageDays: 0 }, 'kraft_bag', 'cozy');
+  assert.equal(day1.enteredPeakRested, true);
+  const peakMult = computeCoffeeValueMultiplier({ grade: 'specialty', ageDays: 1, processMethod: 'natural' }, 'kraft_bag');
+  assert.equal(peakMult.peakRested, true);
+  assert.ok(peakMult.total > 1.4, 'Peak Rested must boost value by +15%');
+
+  // Day 5 in kraft bag steps down; Valve Tin stays Peak Rested through Day 14; Vacuum Canister locks indefinitely
+  const kraftDay5 = tickCoffeeFreshnessOneDay('roasted', { grade: 'specialty', ageDays: 4 }, 'kraft_bag', 'cozy');
+  assert.equal(kraftDay5.next.grade, 'fine');
+  const valveDay10 = tickCoffeeFreshnessOneDay('roasted', { grade: 'specialty', ageDays: 9 }, 'valve_tin', 'cozy');
+  assert.equal(valveDay10.next.grade, 'specialty');
+  const vacDay1 = tickCoffeeFreshnessOneDay('roasted', { grade: 'specialty', ageDays: 0 }, 'vacuum_canister', 'cozy');
+  assert.equal(vacDay1.next.ageDays, 1);
+  assert.equal(vacDay1.next.vacuumLocked, true);
+  const vacDay2 = tickCoffeeFreshnessOneDay('roasted', vacDay1.next, 'vacuum_canister', 'cozy');
+  assert.equal(vacDay2.next.ageDays, 1, 'Vacuum Canister freezes roasted age at Peak Rested');
+
+  // 4. Smart Freshness Stacking: identical process/grade/tags merge with weighted-average ageDays
+  const emptySlots = Array.from({ length: 10 }, () => null);
+  const s1 = addItemToSlots(emptySlots, 'roast_medium', 2, { grade: 'specialty', quality: 'specialty', processMethod: 'washed', ageDays: 1 }).slots;
+  const s2 = addItemToSlots(s1, 'roast_medium', 2, { grade: 'specialty', quality: 'specialty', processMethod: 'washed', ageDays: 3 }).slots;
+  assert.equal(s2[0]?.qty, 4, 'same process/grade/tags must smart-merge');
+  assert.equal(s2[0]?.ageDays, 2, 'smart-merged stack must average ageDays weighted by qty');
+  const s3 = addItemToSlots(s2, 'roast_medium', 2, { grade: 'specialty', quality: 'specialty', processMethod: 'honey', ageDays: 1 }).slots;
+  assert.equal(s3[1]?.qty, 2, 'different processMethod must keep separate stack');
+
+  // 5. Guardrail #1: Overnight Rollover Order — existing stacks age before newly completed Drying Bed / Huller batches are collected at ageDays: 0
+  let state = makeState({
+    dryingRack: {
+      status: 'drying',
+      batchKg: 4,
+      varietal: 'arabica',
+      daysRemaining: 1,
+      totalDays: 3,
+      evenlyDried: true,
+      rakedToday: true,
+      processMethod: 'natural',
+      inputKind: 'cherries',
+      sourceGrade: 'specialty',
+    },
+  });
+  state = syncSimulationDomains({
+    ...state,
+    backpackSlots: addItemToSlots(state.backpackSlots, 'roast_medium', 2, {
+      grade: 'specialty',
+      quality: 'specialty',
+      processMethod: 'natural',
+      ageDays: 0,
+    }).slots,
+  });
+
+  const morning = advanceDayState(state, () => 0.25).nextState;
+  const agedRoast = morning.backpackSlots.find((s) => s?.itemId === 'roast_medium');
+  assert.equal(agedRoast?.ageDays, 1, 'existing roasted stack must age +1 day overnight');
+  assert.equal(morning.dryingRack.status, 'ready');
+
+  const collected = collectDryingRackState(morning, 'main');
+  assert.equal(collected.ok, true);
+  const freshGreen = collected.nextState.backpackSlots.find((s) => s?.itemId === 'green_beans');
+  assert.ok(freshGreen, 'collected green beans must exist in backpack');
+  assert.equal(freshGreen.ageDays ?? 0, 0, 'Guardrail #1: newly finished drying output must start cleanly at ageDays: 0');
+});
+
+test('Phase 8A-2: All 4 Real Coffee Processes (Natural, Honey, Washed + Ceramic Vat, Anaerobic Peak vs Over-Fermented)', () => {
+  let state = unlockAllHardwareDevState(makeState({ coins: 2000 }));
+
+  // Verify process drying durations scale cleanly with T3 Solar Bed + T2 Brass Rake
+  assert.ok(
+    computeDryingDaysForProcess({
+      processMethod: 'natural',
+      inputKind: 'cherries',
+      season: 'spring',
+      weather: 'sunny',
+      dryingBedTier: 3,
+      rakeTier: 2,
+    }) <
+      computeDryingDaysForProcess({
+        processMethod: 'natural',
+        inputKind: 'cherries',
+        season: 'spring',
+        weather: 'sunny',
+        dryingBedTier: 1,
+        rakeTier: 1,
+      })
+  );
+
+  // Give player Fine Arabica Cherries
+  state = syncSimulationDomains({
+    ...state,
+    backpackSlots: addItemToSlots(state.backpackSlots, 'arabica_cherries', 12, {
+      grade: 'fine',
+      processMethod: 'natural',
+      ageDays: 0,
+    }).slots,
+  });
+
+  // HONEY CHAIN: Cherries -> Depulper -> Pulped Beans -> Drying Bed -> Dried Parchment -> Huller -> Honey Green Beans
+  const dep = runDepulperSimState(state, 'arabica', 4);
+  assert.equal(dep.ok, true);
+  const depCol = collectDepulperSimState(dep.nextState);
+  assert.equal(depCol.ok, true);
+  assert.equal(getSlotItemCount(depCol.nextState.backpackSlots, 'pulped_arabica'), 4);
+
+  const honeyDry = loadDryingRackState(depCol.nextState, 'main', 'arabica', 4, 'pulped');
+  assert.equal(honeyDry.ok, true);
+  assert.equal(honeyDry.nextState.dryingRack.processMethod, 'honey');
+  let honeySim = honeyDry.nextState;
+  for (let d = 0; d < 3 && honeySim.dryingRack.status === 'drying'; d++) {
+    honeySim = advanceDayState(honeySim, () => 0.2).nextState;
+  }
+  assert.equal(honeySim.dryingRack.status, 'ready');
+  const parchCol = collectDryingRackState(honeySim, 'main');
+  assert.equal(parchCol.ok, true);
+  assert.equal(getSlotItemCount(parchCol.nextState.backpackSlots, 'parchment_arabica'), 4);
+
+  const hulled = runHullerSimState(parchCol.nextState, 'arabica', 4, 'honey');
+  assert.equal(hulled.ok, true);
+  const greenCol = collectHullerSimState(hulled.nextState);
+  assert.equal(greenCol.ok, true);
+  const honeyGreen = greenCol.nextState.backpackSlots.find(
+    (s) => s?.itemId === 'green_beans' && s.processMethod === 'honey'
+  );
+  assert.ok(honeyGreen, 'Honey chain must produce Honey-processed Green Beans');
+  assert.equal(honeyGreen.ageDays ?? 0, 0);
+
+  // WASHED CHAIN: Pulped -> Fermenter (T2+ Ceramic Vat clarity boost) -> 1d -> Washed Parchment
+  let washState = runDepulperSimState(state, 'arabica', 4).nextState;
+  washState = collectDepulperSimState(washState).nextState;
+  const washLoad = loadFermenterSimState(washState, 'washed', 'arabica', 4);
+  assert.equal(washLoad.ok, true);
+  const washNextDay = advanceDayState(washLoad.nextState, () => 0.2).nextState;
+  assert.equal(washNextDay.wetMillStations.fermenter.status, 'ready');
+  const washCol = collectFermenterSimState(washNextDay);
+  assert.equal(washCol.ok, true);
+  assert.equal(washCol.finalGrade, 'specialty', 'T2+ Ceramic Vat must boost Fine -> Specialty clarity');
+  assert.equal(getSlotItemCount(washCol.nextState.backpackSlots, 'washed_arabica'), 4);
+
+  // ANAEROBIC CHAIN: Whole Cherries -> Sealed Anaerobic Tank -> Day 2-3 Peak (Exotic Micro-Lot +35%) vs Day 4+ Over-Fermented (-1 tier)
+  const anaLoad = loadFermenterSimState(state, 'anaerobic', 'arabica', 4);
+  assert.equal(anaLoad.ok, true);
+  let anaDay2 = advanceDayState(anaLoad.nextState, () => 0.2).nextState;
+  assert.equal(computeAnaerobicGaugeState(anaDay2.wetMillStations.fermenter).zone, 'building');
+  anaDay2 = advanceDayState(anaDay2, () => 0.2).nextState;
+  assert.equal(computeAnaerobicGaugeState(anaDay2.wetMillStations.fermenter).zone, 'target');
+  const anaPeak = collectFermenterSimState(anaDay2);
+  assert.equal(anaPeak.ok, true);
+  assert.equal(anaPeak.exoticMicroLot, true);
+  assert.equal(anaPeak.overFermented, false);
+  assert.equal(anaPeak.finalGrade, 'specialty');
+
+  // Leave Anaerobic batch until Day 4 -> Over-Fermented (-1 grade)
+  let anaDay4 = advanceDayState(anaDay2, () => 0.2).nextState; // Day 3
+  anaDay4 = advanceDayState(anaDay4, () => 0.2).nextState; // Day 4
+  assert.equal(computeAnaerobicGaugeState(anaDay4.wetMillStations.fermenter).zone, 'overferment');
+  const anaSpoiled = collectFermenterSimState(anaDay4);
+  assert.equal(anaSpoiled.ok, true);
+  assert.equal(anaSpoiled.overFermented, true);
+  assert.equal(anaSpoiled.exoticMicroLot, false);
+  assert.equal(anaSpoiled.finalGrade, 'standard', 'Over-Fermented Fine cherry must drop 1 tier to Standard');
+});
+
+test('Phase 8A-2: Tool Tiers, Highland Ore, Grafting Cuttings (Stage 1), Cupping Guardrail #2 & v5->v6 Migration', () => {
+  // 1. Rowan Ore 4-pack & hardware upgrade purchase
+  let state = makeState({ coins: 2000, reputation: 25 });
+  const oreBuy = buyHighlandOreState(state, 5);
+  assert.equal(oreBuy.ok, true);
+  assert.equal(oreBuy.nextState.coins, 2000 - HIGHLAND_ORE_SHOP_COST * 5);
+  assert.equal(getSlotItemCount(oreBuy.nextState.backpackSlots, 'highland_ore'), HIGHLAND_ORE_PACK_QTY * 5);
+
+  state = syncSimulationDomains({
+    ...oreBuy.nextState,
+    backpackSlots: addItemToSlots(
+      addItemToSlots(oreBuy.nextState.backpackSlots, 'wood', 60).slots,
+      'stone',
+      60
+    ).slots,
+  });
+
+  // Upgrade Watering Can T1 -> T2 (Copper Rose: 16 pours = 160 water, 1x2 strip)
+  const canUpg = upgradeToolTierState(state, 'wateringCan');
+  assert.equal(canUpg.ok, true);
+  assert.equal(canUpg.nextState.toolTiers.wateringCan, 2);
+  assert.equal(canUpg.nextState.maxWaterLevel, getWateringCanMaxWaterForTier(2));
+
+  // Upgrade Drying Bed T1 -> T2 (Canopy Rack) & Roasted Pantry T1 -> T2 (Valve Tin)
+  const bedUpg = upgradeMachineTierState(canUpg.nextState, 'dryingBed');
+  assert.equal(bedUpg.ok, true);
+  assert.equal(bedUpg.nextState.machineTiers.dryingBed, 2);
+  const pantryUpg = upgradeStorageTierState(bedUpg.nextState, 'roastedPantry');
+  assert.equal(pantryUpg.ok, true);
+  assert.equal(pantryUpg.nextState.storageTiers.roastedPantry, 2);
+
+  // 2. T3 Grafting Shears clip a seasonal cutting from a mature bush & plant it directly at Stage 1 sapling!
+  let toolState = unlockAllHardwareDevState(makeState({ coins: 500 }));
+  const farmTiles = toolState.tiles.map((row) => row.map((t) => ({ ...t })));
+  farmTiles[8][14] = { ...farmTiles[8][14], soil: 'dry', cropStage: 3, varietal: 'geisha', growthDays: 7, prop: 'none' };
+  farmTiles[8][15] = { ...farmTiles[8][15], soil: 'dry', cropStage: null, varietal: null, growthDays: 0, prop: 'none' };
+  const slotsWithShears = addItemToSlots(toolState.backpackSlots, 'tool_shears', 1).slots;
+  const shearsIdx = slotsWithShears.findIndex((s) => s?.itemId === 'tool_shears');
+  assert.ok(shearsIdx >= 0);
+  toolState = syncSimulationDomains({
+    ...toolState,
+    tiles: farmTiles,
+    backpackSlots: slotsWithShears,
+    activeHotbarRow: Math.floor(shearsIdx / HOTBAR_SLOTS),
+    activeHotbarCol: shearsIdx % HOTBAR_SLOTS,
+  });
+  assert.equal(getEquippedSlot(toolState)?.itemId, 'tool_shears');
+
+  const clipRes = executeEquippedSlotAt(toolState, 14, 8, 'right');
+  assert.equal(clipRes.kind, 'graft_cutting');
+  assert.equal(getSlotItemCount(clipRes.nextState.backpackSlots, 'cutting_geisha'), 1);
+
+  // Second swing in same season prunes (T2 bonus) without yielding a duplicate cutting; third swing is blocked
+  const clipAgain = executeEquippedSlotAt(clipRes.nextState, 14, 8, 'right');
+  assert.equal(clipAgain.kind, 'prune_bush');
+  assert.equal(getSlotItemCount(clipAgain.nextState.backpackSlots, 'cutting_geisha'), 1);
+  const clipThird = executeEquippedSlotAt(clipAgain.nextState, 14, 8, 'right');
+  assert.equal(clipThird.kind, 'prop_info');
+  assert.equal(getSlotItemCount(clipThird.nextState.backpackSlots, 'cutting_geisha'), 1);
+
+  // Equip the propagation cutting and plant onto tilled tile (15, 8) -> starts at Stage 1 sapling!
+  const cutSlotIdx = clipRes.nextState.backpackSlots.findIndex((s) => s?.itemId === 'cutting_geisha');
+  assert.ok(cutSlotIdx >= 0);
+  const plantState = {
+    ...clipRes.nextState,
+    activeHotbarRow: Math.floor(cutSlotIdx / HOTBAR_SLOTS),
+    activeHotbarCol: cutSlotIdx % HOTBAR_SLOTS,
+  };
+  const plantedCut = executeEquippedSlotAt(plantState, 15, 8);
+  assert.equal(plantedCut.kind, 'plant');
+  assert.equal(plantedCut.nextState.tiles[8][15].varietal, 'geisha');
+  assert.equal(plantedCut.nextState.tiles[8][15].cropStage, 1, 'Grafting cutting must start directly at Stage 1 sapling');
+
+  // 3. Typed Storage Transfer (Oak Cask & Roasted Pantry)
+  const withGreen = syncSimulationDomains({
+    ...toolState,
+    backpackSlots: addItemToSlots(toolState.backpackSlots, 'green_beans', 4, {
+      grade: 'specialty',
+      quality: 'specialty',
+      processMethod: 'washed',
+      ageDays: 0,
+    }).slots,
+  });
+  const greenIdx = withGreen.backpackSlots.findIndex((s) => s?.itemId === 'green_beans');
+  const toCask = transferStorageContainerItemState(withGreen, 'oakCask', 'deposit', greenIdx);
+  assert.equal(toCask.ok, true);
+  assert.equal(getSlotItemCount(toCask.nextState.storageContainers.oakCask, 'green_beans'), 4);
+
+  // Advance freshness +1 day dev helper increments Oak Cask days cleanly
+  const devFresh = advanceFreshnessOnlyDayState(toCask.nextState);
+  assert.equal(
+    devFresh.nextState.storageContainers.oakCask.find((s) => s?.itemId === 'green_beans')?.caskDays,
+    1
+  );
+
+  // 4. Cupping Table & Guardrail #2: House Blend Grade Integrity (NO grade laundering!)
+  const blendSlots = Array.from({ length: 10 }, () => null);
+  let bs = addItemToSlots(blendSlots, 'geisha_roast_light', 3, {
+    grade: 'specialty',
+    quality: 'specialty',
+    processMethod: 'washed',
+    ageDays: 1,
+  }).slots;
+  bs = addItemToSlots(bs, 'roast_dark', 1, {
+    grade: 'stale',
+    quality: 'standard',
+    processMethod: 'natural',
+    ageDays: 20,
+  }).slots;
+  bs = addItemToSlots(bs, 'bourbon_roast_medium', 2, {
+    grade: 'specialty',
+    quality: 'specialty',
+    processMethod: 'honey',
+    ageDays: 1,
+  }).slots;
+
+  // Mixing 3 kg Specialty + 1 kg Stale -> weighted score = (3*3 + 1*0)/4 = 2.25 -> floor = Fine (never Specialty!)
+  const taintedPreview = evaluateCuppingBlend(bs, [
+    { slotIndex: 0, kg: 3 },
+    { slotIndex: 1, kg: 1 },
+  ]);
+  assert.equal(taintedPreview.valid, true);
+  assert.notEqual(taintedPreview.grade, 'specialty', 'Guardrail #2: Stale input must never launder into Specialty');
+  assert.equal(taintedPreview.grade, 'fine');
+  assert.equal(taintedPreview.hasSynergyBonus, false);
+
+  // Pure Specialty multi-process blend -> stays ★ Specialty with sensory synergy
+  const purePreview = evaluateCuppingBlend(bs, [
+    { slotIndex: 0, kg: 2 },
+    { slotIndex: 2, kg: 2 },
+  ]);
+  assert.equal(purePreview.valid, true);
+  assert.equal(purePreview.grade, 'specialty');
+  assert.equal(purePreview.hasSynergyBonus, true);
+
+  const blendState = syncSimulationDomains({ ...toolState, backpackSlots: bs });
+  const crafted = craftCustomHouseBlendState(
+    blendState,
+    [
+      { slotIndex: 0, kg: 2 },
+      { slotIndex: 2, kg: 2 },
+    ],
+    'Cloudline Reserve'
+  );
+  assert.equal(crafted.ok, true);
+  const customBag = crafted.nextState.backpackSlots.find((s) => s?.itemId === 'house_blend');
+  assert.ok(customBag, 'crafted custom house blend must be in backpack');
+  assert.equal(customBag.customBlendName, 'Cloudline Reserve');
+  assert.equal(customBag.grade, 'specialty');
+  assert.equal(customBag.ageDays ?? 0, 0);
+
+  // 5. Lossless v5 -> v6 save migration & Phase 8A-2 scale budget verification
+  const savedV6 = serializeFarmSave(crafted.nextState, { mode: 'manual', soundVolume: 0.7, muted: false });
+  assert.equal(savedV6.schemaVersion, 6);
+  const parsedV6 = parseFarmSave(JSON.stringify(savedV6));
+  assert.ok(parsedV6);
+  assert.equal(parsedV6.sim.toolTiers?.hoe, 3);
+  assert.equal(parsedV6.sim.machineTiers?.fermenter, 3);
+  assert.equal(parsedV6.sim.storageTiers?.roastedPantry, 3);
+
+  const baseSaved = serializeFarmSave(makeState({ coins: 400 }), { mode: 'manual', soundVolume: 0.7, muted: false });
+  const legacyV5: Record<string, unknown> = {
+    ...baseSaved,
+    schemaVersion: 5,
+    characters: { ...baseSaved.characters, toolTiers: undefined },
+    machines: { ...baseSaved.machines, machineTiers: undefined, wetMillStations: undefined },
+    structures: { ...baseSaved.structures, storageTiers: undefined, storageContainers: undefined },
+  };
+  delete legacyV5.toolTiers;
+  delete legacyV5.machineTiers;
+  delete legacyV5.storageTiers;
+  delete legacyV5.wetMillStations;
+  delete legacyV5.storageContainers;
+  delete legacyV5.spoilageMode;
+  const migratedV6 = parseFarmSave(JSON.stringify(legacyV5));
+  assert.ok(migratedV6, 'legacy v5 save must migrate cleanly to v6');
+  assert.equal(migratedV6.sim.toolTiers?.hoe, 1);
+  assert.equal(migratedV6.sim.machineTiers?.roaster, 1);
+  assert.equal(migratedV6.sim.storageTiers?.roastedPantry, 1);
+  assert.equal(migratedV6.sim.spoilageMode, 'cozy');
+
+  // Verify all new Phase 8A-2 Wet Mill / Roastery / Storage sprites satisfy scale budget
+  assert.ok(ASSET_SCALE_SPECS.depulper_t1);
+  assert.ok(ASSET_SCALE_SPECS.fermenter_t3);
+  assert.ok(ASSET_SCALE_SPECS.oak_cask_rack);
+  assert.ok(ASSET_SCALE_SPECS.cupping_table);
+  assert.doesNotThrow(() => assertScaleBudgetValid(ASSET_SCALE_SPECS));
+});
+
+test('Phase 8A-3: Pickaxe untilling, Glasshouse protection, Global Storage Pull & Oak Cask protection', () => {
+  // 1. Pickaxe untilling empty outdoor tilled soil -> meadow grass (0 energy, CTM updates)
+  const base = makeState({ energy: 80 });
+  const tx = 10;
+  const ty = 10;
+  const tilled = executeToolAt({ ...base, activeToolIndex: 1 }, tx, ty);
+  assert.equal(tilled.changed, true);
+  assert.equal(tilled.nextState.tiles[ty][tx].soil, 'dry');
+  const energyAfterHoe = tilled.nextState.energy;
+
+  const untilled = executeToolAt({ ...tilled.nextState, activeToolIndex: 0 }, tx, ty);
+  assert.equal(untilled.changed, true);
+  assert.equal(untilled.kind, 'untill');
+  assert.equal(untilled.nextState.tiles[ty][tx].soil, 'none');
+  assert.equal(untilled.nextState.energy, energyAfterHoe, 'Untilling empty soil must cost 0 energy');
+
+  // CTM bitmask cleanly reflects cleared tile for adjacent tilled tile
+  const tilledPair = executeToolAt(
+    { ...executeToolAt({ ...base, activeToolIndex: 1 }, tx, ty).nextState, activeToolIndex: 1 },
+    tx + 1,
+    ty
+  );
+  const maskBefore = computeCardinalMask(
+    tx + 1,
+    ty,
+    (x, y) => tilledPair.nextState.tiles[y]?.[x]?.soil !== 'none'
+  );
+  assert.equal(Boolean(maskBefore & BIT_W), true);
+  const afterClearLeft = executeToolAt({ ...tilledPair.nextState, activeToolIndex: 0 }, tx, ty);
+  const maskAfter = computeCardinalMask(
+    tx + 1,
+    ty,
+    (x, y) => afterClearLeft.nextState.tiles[y]?.[x]?.soil !== 'none'
+  );
+  assert.equal(Boolean(maskAfter & BIT_W), false, 'Adjacent CTM West bit must clear when untilling neighbor');
+
+  // Refuses untilling tile holding a planted crop
+  const planted = executeToolAt({ ...tilled.nextState, activeToolIndex: 4 }, tx, ty);
+  assert.equal(planted.changed, true);
+  const refuseCrop = executeToolAt({ ...planted.nextState, activeToolIndex: 0 }, tx, ty);
+  assert.equal(refuseCrop.changed, false);
+  assert.equal(refuseCrop.nextState.tiles[ty][tx].soil, 'dry');
+  assert.equal(refuseCrop.nextState.tiles[ty][tx].cropStage, 0);
+
+  // Protects built-in raised beds inside Highland Glasshouse
+  const inGlass = setActiveMapState(unlockAllBuildingsDevState(base), 'glasshouse_interior');
+  let glassBedX = -1;
+  let glassBedY = -1;
+  for (let y = 0; y < inGlass.tiles.length; y++) {
+    for (let x = 0; x < inGlass.tiles[y].length; x++) {
+      if (inGlass.tiles[y][x].plantable && inGlass.tiles[y][x].cropStage === null) {
+        glassBedX = x;
+        glassBedY = y;
+        break;
+      }
+    }
+    if (glassBedX >= 0) break;
+  }
+  assert.ok(glassBedX >= 0 && glassBedY >= 0, 'Glasshouse must contain empty plantable raised bed tile');
+  const tilledGlass = executeToolAt({ ...inGlass, activeToolIndex: 1 }, glassBedX, glassBedY);
+  assert.equal(tilledGlass.nextState.tiles[glassBedY][glassBedX].soil, 'dry');
+  const refuseGlass = executeToolAt({ ...tilledGlass.nextState, activeToolIndex: 0 }, glassBedX, glassBedY);
+  assert.equal(refuseGlass.changed, false, 'Glasshouse raised beds must be protected from untilling');
+  assert.equal(refuseGlass.nextState.tiles[glassBedY][glassBedX].soil, 'dry');
+
+  // 2. Global Storage Pull priority (Backpack -> Green Sacks -> Chests) & strict Oak Cask protection
+  const emptyChest = Array.from({ length: CHEST_CAPACITY }, () => null);
+  const chestWithWood = addItemToSlots(
+    addItemToSlots(emptyChest, 'wood', 90).slots,
+    'stone',
+    50
+  ).slots;
+  const greenSacksWithBeans = addItemToSlots(
+    Array.from({ length: 12 }, () => null),
+    'green_beans',
+    6,
+    { processMethod: 'washed', grade: 'specialty', evenlyDried: true, ageDays: 0 }
+  ).slots;
+  const oakCaskProtected = addItemToSlots(
+    Array.from({ length: 8 }, () => null),
+    'green_beans',
+    10,
+    { processMethod: 'anaerobic', grade: 'specialty', caskDays: 3, ageDays: 0 }
+  ).slots;
+
+  const pools = {
+    backpackSlots: addItemToSlots(createInitialBackpackSlots(), 'wood', 10).slots,
+    chests: { chest_a: chestWithWood },
+    storageContainers: {
+      greenStorage: greenSacksWithBeans,
+      oakCask: oakCaskProtected,
+      roastedPantry: Array.from({ length: 12 }, () => null),
+    },
+  };
+
+  // Breakdown counts Backpack + Green Sacks + Chests, strictly excluding Oak Casks!
+  const woodBreak = getGlobalItemBreakdown(pools, 'wood');
+  assert.equal(woodBreak.backpack, 10);
+  assert.equal(woodBreak.storage, 90);
+  assert.equal(woodBreak.total, 100);
+
+  const greenBreak = getGlobalItemBreakdown(pools, 'green_beans');
+  assert.equal(greenBreak.backpack, 0);
+  assert.equal(greenBreak.storage, 6, 'Oak Cask 10 kg must stay strictly excluded from global pull');
+  assert.equal(greenBreak.total, 6);
+
+  // Peek metadata reads Green Storage washed specialty lot without touching Oak Cask anaerobic lot
+  const metaPeek = peekBestGlobalCoffeeMeta(pools, 'green_beans');
+  assert.equal(metaPeek.processMethod, 'washed');
+  assert.equal(metaPeek.evenlyDried, true);
+
+  // Consuming 25 wood draws 10 from Backpack first, then 15 from Chest
+  const pullWood = consumeGlobalItem(pools, 'wood', 25);
+  assert.equal(pullWood.ok, true);
+  assert.equal(pullWood.consumedFromBackpack, 10);
+  assert.equal(pullWood.consumedFromStorage, 15);
+  assert.equal(getSlotItemCount(pullWood.nextBackpackSlots, 'wood'), 0);
+  assert.equal(getSlotItemCount(pullWood.nextChests.chest_a, 'wood'), 75);
+
+  // Atomic bundle fails cleanly with zero mutation if any item is short
+  const failBundle = consumeGlobalItemBundle(pools, [
+    { itemId: 'wood', qty: 50 },
+    { itemId: 'stone', qty: 999 },
+  ]);
+  assert.equal(failBundle.ok, false);
+  assert.equal(getSlotItemCount(failBundle.nextBackpackSlots, 'wood'), 10);
+  assert.equal(getSlotItemCount(failBundle.nextChests.chest_a, 'wood'), 90);
+
+  // Real simulation integration: commission Wet Mill Barn pulling wood/stone directly from farm chest
+  const richState = syncSimulationDomains({
+    ...makeState({ coins: 3000 }),
+    chests: { chest_a: chestWithWood },
+    storageContainers: {
+      greenStorage: greenSacksWithBeans,
+      oakCask: oakCaskProtected,
+      roastedPantry: Array.from({ length: 12 }, () => null),
+    },
+  });
+  const comm = commissionBuildingState(richState, 'wet_mill');
+  assert.equal(comm.ok, true, 'Commission must succeed by pulling materials from farm chest');
+  assert.equal(comm.nextState.buildingsState.wet_mill.status, 'constructing');
+  assert.equal(getSlotItemCount(comm.nextState.chests.chest_a, 'wood'), 10);
+  assert.equal(getSlotItemCount(comm.nextState.chests.chest_a, 'stone'), 10);
+
+  // Real simulation integration: Roaster pulls green beans from Green Storage while leaving Oak Cask untouched
+  const roasted = completeRoastState(richState, 4, 'medium', 'arabica', 'specialty', true, {
+    grade: 'specialty',
+    processMethod: 'washed',
+  });
+  assert.equal(roasted.ok, true, 'Roaster must pull green beans from Green Storage');
+  assert.equal(getSlotItemCount(roasted.nextState.storageContainers.greenStorage, 'green_beans'), 2);
+  assert.equal(
+    getSlotItemCount(roasted.nextState.storageContainers.oakCask, 'green_beans'),
+    10,
+    'Oak Cask aging beans must remain untouched during roasting'
+  );
+});
+
+test('Phase 8A-3: Auto-Sort, Quick-Stack, Split Transfers, Smart Tap, Inspect Card, Mid-Day Save & Modal Lock', () => {
+  // 1. Split transfer math (1x / 1/2 / All)
+  assert.equal(computeSplitTransferQty(7, 'one'), 1);
+  assert.equal(computeSplitTransferQty(7, 'half'), 4);
+  assert.equal(computeSplitTransferQty(6, 'half'), 3);
+  assert.equal(computeSplitTransferQty(7, 'all'), 7);
+  assert.equal(computeSplitTransferQty(1, 'half'), 1);
+
+  // 2. Deterministic Auto-Sort (Category -> Varietal -> Process -> Grade -> Freshness)
+  let rawSlots: InventorySlot[] = Array.from({ length: 12 }, () => null);
+  rawSlots = addItemToSlots(rawSlots, 'roast_medium', 2, {
+    processMethod: 'washed',
+    grade: 'standard',
+    ageDays: 5,
+  }).slots;
+  rawSlots = addItemToSlots(rawSlots, 'roast_medium', 2, {
+    processMethod: 'natural',
+    grade: 'specialty',
+    ageDays: 1,
+  }).slots;
+  rawSlots = addItemToSlots(rawSlots, 'geisha_roast_light', 2, {
+    processMethod: 'anaerobic',
+    grade: 'specialty',
+    ageDays: 1,
+  }).slots;
+  rawSlots = addItemToSlots(rawSlots, 'wood', 10).slots;
+  const sorted = sortItemSlots(rawSlots);
+  const nonNullIds = sorted.filter(Boolean).map((s) => `${s!.itemId}:${s!.processMethod ?? ''}:${s!.grade ?? ''}`);
+  // Roasted coffee category sorts together with Natural before Washed, and Arabica/Geisha grouped deterministically
+  assert.equal(nonNullIds.length, 4);
+  assert.ok(
+    nonNullIds.indexOf('roast_medium:natural:specialty') < nonNullIds.indexOf('roast_medium:washed:standard'),
+    'Natural specialty must sort ahead of Washed standard within same varietal'
+  );
+
+  // 3. Quick-Stack Backpack -> Chest & Typed Storage (protects tools & Row 1 hotbar)
+  const bpWithItems = addItemToSlots(
+    addItemToSlots(createInitialBackpackSlots(), 'wood', 12).slots,
+    'green_beans',
+    4,
+    { processMethod: 'honey', grade: 'fine', ageDays: 0 }
+  ).slots;
+  // Move wood into Row 2 (index 10+) so Row 1 hotbar protection doesn't skip it, keep tools in Row 1
+  const bp20 = [...bpWithItems, ...Array.from({ length: 10 }, () => null)];
+  const woodIdx = bp20.findIndex((s) => s?.itemId === 'wood');
+  const greenIdx = bp20.findIndex((s) => s?.itemId === 'green_beans');
+  bp20[10] = bp20[woodIdx];
+  bp20[woodIdx] = null;
+  bp20[11] = bp20[greenIdx];
+  bp20[greenIdx] = null;
+
+  const qsState = syncSimulationDomains({
+    ...makeState({ backpackCapacity: 20 }),
+    backpackSlots: bp20,
+    chests: {
+      chest_1: addItemToSlots(Array.from({ length: CHEST_CAPACITY }, () => null), 'wood', 5).slots,
+    },
+  });
+  const afterChestQS = quickStackChestState(qsState, 'chest_1');
+  assert.equal(afterChestQS.movedUnits, 12);
+  assert.equal(getSlotItemCount(afterChestQS.nextState.chests.chest_1, 'wood'), 17);
+  assert.equal(getSlotItemCount(afterChestQS.nextState.backpackSlots, 'wood'), 0);
+  // Tools stay safely in Row 1
+  assert.equal(afterChestQS.nextState.backpackSlots[0]?.itemId, 'tool_pickaxe');
+
+  const afterTypedQS = quickStackTypedStorageState(afterChestQS.nextState, 'greenStorage');
+  assert.equal(afterTypedQS.movedUnits, 4);
+  assert.equal(getSlotItemCount(afterTypedQS.nextState.storageContainers.greenStorage, 'green_beans'), 4);
+
+  // Sort chest and typed storage helpers run cleanly
+  const sortedChest = sortChestSlotsState(afterTypedQS.nextState, 'chest_1');
+  assert.equal(getSlotItemCount(sortedChest.chests.chest_1, 'wood'), 17);
+  const sortedTyped = sortTypedStorageState(sortedChest, 'greenStorage');
+  assert.equal(getSlotItemCount(sortedTyped.storageContainers.greenStorage, 'green_beans'), 4);
+
+  // 4. Smart Tap Tool resolver (Confirmed Decision #1: meadow returns null; clutter/soil/ripe auto-equip)
+  const tapState = makeState();
+  const tiles = tapState.tiles.map((row) => row.map((t) => ({ ...t })));
+  tiles[10][10] = { ...tiles[10][10], clutter: 'none', soil: 'none', cropStage: null, prop: 'none' };
+  tiles[10][11] = { ...tiles[10][11], clutter: 'boulder', soil: 'none', cropStage: null, prop: 'none' };
+  tiles[10][12] = { ...tiles[10][12], clutter: 'log', soil: 'none', cropStage: null, prop: 'none' };
+  tiles[10][13] = { ...tiles[10][13], clutter: 'weed', soil: 'none', cropStage: null, prop: 'none' };
+  tiles[10][14] = { ...tiles[10][14], clutter: 'none', soil: 'dry', cropStage: null, prop: 'none' };
+  tiles[10][15] = { ...tiles[10][15], clutter: 'none', soil: 'wet', cropStage: 3, varietal: 'bourbon', prop: 'none' };
+
+  const tapCtx = { tiles, placedObjects: [], backpackSlots: createInitialBackpackSlots() };
+  assert.equal(resolveSmartTapTool(tapCtx, 10, 10), null, 'Open meadow must return null so Farmer walks');
+  assert.equal(resolveSmartTapTool(tapCtx, 11, 10)?.toolItemId, 'tool_pickaxe');
+  assert.equal(resolveSmartTapTool(tapCtx, 12, 10)?.toolItemId, 'tool_shears');
+  assert.equal(resolveSmartTapTool(tapCtx, 13, 10)?.toolItemId, 'tool_shears');
+  assert.equal(resolveSmartTapTool(tapCtx, 14, 10)?.toolItemId, 'tool_watering_can');
+  assert.equal(resolveSmartTapTool(tapCtx, 15, 10)?.toolItemId, 'tool_basket');
+
+  // T3 Harvest Basket AoE targets adjacent ripe bushes (up to 4)
+  tiles[10][16] = { ...tiles[10][16], clutter: 'none', soil: 'wet', cropStage: 3, varietal: 'bourbon', prop: 'none' };
+  const t3BasketState = syncSimulationDomains({
+    ...tapState,
+    tiles,
+    toolTiers: { ...tapState.toolTiers, basket: 3 },
+  });
+  const aoeBasket = getToolAoETargets(t3BasketState, 'harvest_basket', 15, 10, 'right');
+  assert.equal(aoeBasket.length, 2, 'T3 Harvest Basket AoE must include adjacent ripe bush');
+
+  // 5. Non-blocking Tile Inspect formatter
+  const inspectRipe = buildTileInspectInfo(
+    {
+      tiles,
+      placedObjects: [],
+      shadeTrees: [{ id: 'inga_1', mapId: 'hillside_farm', tx: 15, ty: 9, species: 'highland_inga', daysGrown: 4, stage: 'mature' }],
+      dryingRack: tapState.dryingRack,
+      extraDryingRacks: {},
+    },
+    'hillside_farm',
+    15,
+    10
+  );
+  assert.ok(inspectRipe);
+  assert.match(inspectRipe.title, /Bourbon/);
+  assert.match(inspectRipe.subtitle, /Shaded/);
+
+  const inspectAnaerobic = buildTileInspectInfo(
+    {
+      tiles: buildTilesFromWorldMap(WET_MILL_INTERIOR_MAP),
+      placedObjects: [],
+      shadeTrees: [],
+      dryingRack: tapState.dryingRack,
+      extraDryingRacks: {},
+      wetMillStations: {
+        ...createInitialWetMillStations(),
+        fermenter: {
+          status: 'ready',
+          mode: 'anaerobic',
+          processMethod: 'anaerobic',
+          varietal: 'geisha',
+          batchKg: 4,
+          daysActive: 2,
+          targetMinDays: 2,
+          targetMaxDays: 3,
+          overFermentDay: 4,
+          sourceGrade: 'specialty',
+          exoticMicroLot: true,
+          overFermented: false,
+          cycleId: 1,
+        },
+      },
+    },
+    'wet_mill_interior',
+    WET_MILL_INTERIOR_MAP.stationPads!.find((p) => p.kind === 'fermenter')!.tx,
+    WET_MILL_INTERIOR_MAP.stationPads!.find((p) => p.kind === 'fermenter')!.ty
+  );
+  assert.ok(inspectAnaerobic);
+  assert.match(inspectAnaerobic.subtitle, /Pull Now!/);
+  assert.equal(inspectAnaerobic.urgent, true);
+
+  // 6. Exact mid-day save/load round-trip (playerPosition + activeMapId + timeMinutes + energy)
+  const midDayState = syncSimulationDomains({
+    ...makeState({ timeMinutes: 875, energy: 42 }),
+    activeMapId: 'processing_terrace',
+  });
+  const midDaySave = serializeFarmSave(midDayState, {
+    mode: 'manual',
+    soundVolume: 0.6,
+    muted: false,
+    playerPosition: { mapId: 'processing_terrace', x: 712, y: 520, facing: 'left' },
+  });
+  const loadedMidDay = parseFarmSave(JSON.stringify(midDaySave));
+  assert.ok(loadedMidDay);
+  assert.equal(loadedMidDay.sim.activeMapId, 'processing_terrace');
+  assert.equal(loadedMidDay.sim.timeMinutes, 875);
+  assert.equal(loadedMidDay.sim.energy, 42);
+  assert.deepEqual(loadedMidDay.playerPosition, {
+    mapId: 'processing_terrace',
+    x: 712,
+    y: 520,
+    facing: 'left',
+  });
+
+  // 7. Strict Modal Input Lock, Guardrail #1 (devTuningOpen excluded), Clock Pause & 150ms Debounce
+  const idleSlice = {
+    gamePhase: 'playing' as const,
+    sleepModalOpen: false,
+    roasterModalOpen: false,
+    cityModalOpen: false,
+    marketModalOpen: false,
+    supplyModalOpen: false,
+    journalModalOpen: false,
+    activeDialogueRegularId: null,
+    backpackModalOpen: false,
+    activeChestId: null,
+    activeDryingRackId: null,
+    activeWetMillStation: null,
+    activeTypedStorage: null,
+    cuppingModalOpen: false,
+    mapModalOpen: false,
+  };
+  assert.equal(isAnyFullModalOpen(idleSlice), false);
+  assert.equal(shouldAdvanceWorldClock(idleSlice), true);
+  assert.equal(isAnyFullModalOpen({ ...idleSlice, mapModalOpen: true }), true);
+  assert.equal(shouldAdvanceWorldClock({ ...idleSlice, mapModalOpen: true }), false);
+  assert.equal(shouldAdvanceWorldClock({ ...idleSlice, roasterModalOpen: true }), false);
+  // Guardrail #1: devTuningOpen is NOT part of ModalLockStateSlice and never pauses world clock
+  assert.equal(
+    shouldAdvanceWorldClock({ ...idleSlice, devTuningOpen: true } as typeof idleSlice),
+    true,
+    'Guardrail #1: Dev Tuning Drawer must never pause the world clock or lock Farmer movement'
+  );
+
+  // 150ms open-debounce blocks same-frame toggle-shut, allows dismissal after 150ms
+  assert.equal(canDismissActiveModal(1000, 1000 + MODAL_OPEN_DEBOUNCE_MS - 1), false);
+  assert.equal(canDismissActiveModal(1000, 1000 + MODAL_OPEN_DEBOUNCE_MS), true);
+
+  // 8. Hotkey contract: [M] -> TOGGLE_MAP, [Shift+M] -> TOGGLE_MUTE
+  assert.equal(mapKeyCodeToAction('KeyM', false), 'TOGGLE_MAP');
+  assert.equal(mapKeyCodeToAction('KeyM', true), 'TOGGLE_MUTE');
+});
+
+
+
+
 
 

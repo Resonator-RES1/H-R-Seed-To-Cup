@@ -24,7 +24,7 @@ import {
   formatSeasonName,
   getReputationTier,
 } from '../engine/worldConfig';
-import { useGameStore } from '../state/gameStore';
+import { canDismissActiveModal, useGameStore } from '../state/gameStore';
 import { CoinIcon } from './ToolIcons';
 
 type CityTab = 'orders' | 'supply';
@@ -76,15 +76,24 @@ export function CityModal() {
     return sum + s.light + s.medium + s.dark;
   }, 0);
 
+  const stopProp = (e: React.SyntheticEvent) => {
+    e.stopPropagation();
+  };
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="city-modal-title"
       data-testid="city-modal"
+      onPointerDown={stopProp}
+      onTouchStart={stopProp}
       className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-[#2B1B17]/55 p-3 sm:p-4"
       onClick={(e) => {
-        if (e.target === e.currentTarget) {
+        if (
+          e.target === e.currentTarget &&
+          canDismissActiveModal(useGameStore.getState().modalOpenedAtMs)
+        ) {
           setCityModalOpen(false);
         }
       }}

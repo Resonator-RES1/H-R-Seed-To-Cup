@@ -201,25 +201,50 @@ export class CritterSystem {
     this.worldH = map.rows * TILE_SIZE;
     this.rng = createSeededRng(hashSeed('critters-map', map.id, map.cols, map.rows));
 
+    // Suppress all exterior wildlife cleanly inside building interiors
+    if (map.isInterior) {
+      for (let i = 0; i < this.birds.length; i++) {
+        this.birds[i].active = false;
+        this.birds[i].sprite.visible = false;
+      }
+      for (let i = 0; i < this.trout.length; i++) {
+        this.trout[i].active = false;
+        this.trout[i].sprite.visible = false;
+      }
+      for (let i = 0; i < this.pollinators.length; i++) {
+        this.pollinators[i].active = false;
+        this.pollinators[i].sprite.visible = false;
+      }
+      this.pollinatorAnchors.length = 0;
+      this.bakeryCatVisibleOnMap = false;
+      this.bakeryCat.visible = false;
+      return;
+    }
+
     // 1. Seed up to 5 scatter bird perches from map fences, roofs, and signposts
     const perches: PerchPoint[] = [];
     if (this.isFarmMap) {
-      // Fence posts, cabin roof ridge, east signpost
       perches.push(
-        { x: 5.5 * TILE_SIZE, y: 2.25 * TILE_SIZE }, // Cabin roof ridge
-        { x: 1.5 * TILE_SIZE, y: 9.4 * TILE_SIZE }, // West garden fence
-        { x: 10.5 * TILE_SIZE, y: 6.4 * TILE_SIZE }, // Terrace stone wall / garden edge
-        { x: 21.5 * TILE_SIZE, y: 7.2 * TILE_SIZE }, // East trailhead signpost
-        { x: 15.5 * TILE_SIZE, y: 12.4 * TILE_SIZE } // South riverside bush/fence
+        { x: 5.5 * TILE_SIZE, y: 2.25 * TILE_SIZE },
+        { x: 1.5 * TILE_SIZE, y: 9.4 * TILE_SIZE },
+        { x: 10.5 * TILE_SIZE, y: 6.4 * TILE_SIZE },
+        { x: 21.5 * TILE_SIZE, y: 7.2 * TILE_SIZE },
+        { x: 15.5 * TILE_SIZE, y: 12.4 * TILE_SIZE }
+      );
+    } else if (map.id === 'processing_terrace') {
+      perches.push(
+        { x: 12.5 * TILE_SIZE, y: 3.5 * TILE_SIZE },
+        { x: 26.5 * TILE_SIZE, y: 4.5 * TILE_SIZE },
+        { x: 15.5 * TILE_SIZE, y: 12.5 * TILE_SIZE },
+        { x: 25.5 * TILE_SIZE, y: 15.5 * TILE_SIZE }
       );
     } else {
-      // Highland Village perches: Market Square corners, cottage eaves, bakery roof & overlook rail
       perches.push(
-        { x: 15.5 * TILE_SIZE, y: 10.35 * TILE_SIZE }, // NW Market Square garden rail
-        { x: 31.5 * TILE_SIZE, y: 10.35 * TILE_SIZE }, // NE Market Square garden rail
-        { x: 17.0 * TILE_SIZE, y: 3.65 * TILE_SIZE }, // Bramble Bakery roof peak
-        { x: 39.5 * TILE_SIZE, y: 4.75 * TILE_SIZE }, // Rowan's Cottage ridge
-        { x: 38.5 * TILE_SIZE, y: 32.45 * TILE_SIZE } // SE Highland Overlook railing
+        { x: 15.5 * TILE_SIZE, y: 10.35 * TILE_SIZE },
+        { x: 31.5 * TILE_SIZE, y: 10.35 * TILE_SIZE },
+        { x: 17.0 * TILE_SIZE, y: 3.65 * TILE_SIZE },
+        { x: 39.5 * TILE_SIZE, y: 4.75 * TILE_SIZE },
+        { x: 38.5 * TILE_SIZE, y: 32.45 * TILE_SIZE }
       );
     }
 
@@ -247,24 +272,29 @@ export class CritterSystem {
       }
     }
 
-    // 2. Configure 2 stream trout near the wooden footbridge
+    // 2. Configure 2 stream trout near the wooden footbridge when water exists
+    const hasStream = map.waterCols.length > 0 && map.bridgeRow >= 0;
     const bridgeY = (map.bridgeRow + 0.5) * TILE_SIZE;
     for (let i = 0; i < this.trout.length; i++) {
       const tr = this.trout[i];
-      tr.active = true;
-      tr.baseY = bridgeY + (i === 0 ? -48 : 54);
-      tr.y = tr.baseY;
-      tr.dirY = i === 0 ? 1 : -1;
-      tr.dartTimer = 1.2 + i * 1.5;
-      tr.x = this.computeStreamCenterX(tr.y, tr.laneFrac);
-      tr.sprite.position.set(tr.x, tr.y);
-      tr.sprite.visible = true;
+      if (hasStream) {
+        tr.active = true;
+        tr.baseY = bridgeY + (i === 0 ? -48 : 54);
+        tr.y = tr.baseY;
+        tr.dirY = i === 0 ? 1 : -1;
+        tr.dartTimer = 1.2 + i * 1.5;
+        tr.x = this.computeStreamCenterX(tr.y, tr.laneFrac);
+        tr.sprite.position.set(tr.x, tr.y);
+        tr.sprite.visible = true;
+      } else {
+        tr.active = false;
+        tr.sprite.visible = false;
+      }
     }
 
     // 3. Configure sleepy Bramble Bakery stoop cat (`highland_town` only)
-    this.bakeryCatVisibleOnMap = !this.isFarmMap;
+    this.bakeryCatVisibleOnMap = map.id === 'highland_town';
     if (this.bakeryCatVisibleOnMap) {
-      // Cozy sunny stoop right beside Bramble Bakery (anchor tx=16, ty=5)
       this.bakeryCatX = 15.32 * TILE_SIZE;
       this.bakeryCatY = 6.26 * TILE_SIZE;
       this.bakeryCat.position.set(this.bakeryCatX, this.bakeryCatY);

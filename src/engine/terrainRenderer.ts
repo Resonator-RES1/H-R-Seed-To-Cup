@@ -41,7 +41,6 @@ import { fbm2D, hashSeed } from './prng';
 import { getRiverBankX, sampleRiverSpan } from './art/riverSpline';
 import {
   SpriteRegistry,
-  getConnectedSoilInnerCorner,
   getConnectedSoilTexture,
   getConnectedStonePathInnerCorner,
   getConnectedStonePathTexture,
@@ -452,6 +451,202 @@ function drawWaterfallBankLedges(g: Graphics, wfTop: number): void {
  * stays safely below Android/mobile WebGL's `4096×4096` texture cap (1 draw call at runtime).
  * Returns `bakedBackTexture` so `WorldStage` can explicitly `.destroy(true)` it on map swap.
  */
+/**
+ * Builds a dedicated interior room (`cabin_interior`, `wet_mill_interior`,
+ * `glasshouse_interior`, `roastery_interior`) into ONE Android-safe `resolution: 1`
+ * RenderTexture with timber/stone walls, floor planks/flagstones, drainage grates,
+ * Phase 8A-2 station pad outlines, and Glasshouse stone-curbed raised bed frames.
+ */
+function buildInteriorBackLayer(
+  renderer: Renderer,
+  backLayer: Container,
+  waterAnimLayer: Graphics,
+  map: WorldMapConfig
+): { bakedBackTexture: Texture } {
+  const worldW = map.cols * TILE_SIZE;
+  const worldH = map.rows * TILE_SIZE;
+  const g = new Graphics();
+
+  const floorKind = map.interiorFloor ?? 'wood';
+  const wallBg =
+    floorKind === 'glasshouse_stone'
+      ? 0x3b5848
+      : floorKind === 'flagstone'
+        ? 0x4b4a47
+        : 0x5c3c24;
+
+  // Base perimeter masonry/timber enclosure
+  g.rect(0, 0, worldW, worldH).fill(wallBg);
+
+  // Inner room floor bounds (cols 1..cols-2, rows 1..rows-2)
+  const fx = TILE_SIZE;
+  const fy = TILE_SIZE;
+  const fw = (map.cols - 2) * TILE_SIZE;
+  const fh = (map.rows - 2) * TILE_SIZE;
+
+  if (floorKind === 'wood') {
+    g.rect(fx, fy, fw, fh).fill(0xc4945e);
+    for (let y = fy; y < fy + fh; y += 16) {
+      const shade = ((y / 16) % 2 === 0 ? 0xc99a64 : 0xbd8d56);
+      g.rect(fx, y, fw, 15).fill(shade);
+      g.moveTo(fx, y).lineTo(fx + fw, y).stroke({ width: 1.2, color: 0x7c532e, alpha: 0.7 });
+      for (let x = fx + 48 + ((y * 7) % 64); x < fx + fw - 24; x += 118) {
+        g.moveTo(x, y).lineTo(x, y + 16).stroke({ width: 1.0, color: 0x7c532e, alpha: 0.55 });
+      }
+    }
+    // Cozy woven highland hearth rug in the center of the Cabin
+    if (map.id === 'cabin_interior') {
+      const rx = 4 * TILE_SIZE + 12;
+      const ry = 4 * TILE_SIZE + 6;
+      const rw = 4 * TILE_SIZE - 24;
+      const rh = 2 * TILE_SIZE + 20;
+      g.roundRect(rx, ry, rw, rh, 8)
+        .fill(0xb95f41)
+        .stroke({ width: 2.0, color: PALETTE.espressoInk });
+      g.roundRect(rx + 10, ry + 10, rw - 20, rh - 20, 4)
+        .fill(0xdfbe8c)
+        .stroke({ width: 1.4, color: 0x744028 });
+      g.roundRect(rx + 22, ry + 20, rw - 44, rh - 40, 3)
+        .fill(0x5e7d57)
+        .stroke({ width: 1.2, color: 0x3b5235 });
+    }
+  } else if (floorKind === 'flagstone') {
+    g.rect(fx, fy, fw, fh).fill(0x9b9992);
+    const stones = [0xa8a59d, 0x99968e, 0xb1aea6, 0x8f8c84];
+    for (let sy = fy; sy < fy + fh; sy += 32) {
+      let sx = fx + ((sy / 32) % 2) * 20;
+      let idx = 0;
+      while (sx < fx + fw) {
+        const sw = Math.min(44 + ((idx * 17 + sy) % 24), fx + fw - sx);
+        if (sw < 10) break;
+        g.roundRect(sx + 1, sy + 1, sw - 2, 30, 3)
+          .fill(stones[(idx + sy) % stones.length])
+          .stroke({ width: 1.1, color: 0x62605b, alpha: 0.72 });
+        sx += sw;
+        idx++;
+      }
+    }
+    // Recessed Wet Mill floor drainage channels
+    g.rect(fx + 16, fy + 3 * TILE_SIZE + 24, fw - 32, 16)
+      .fill(0x5c6061)
+      .stroke({ width: 1.4, color: 0x3a3d3e });
+    for (let gx = fx + 24; gx < fx + fw - 24; gx += 18) {
+      g.rect(gx, fy + 3 * TILE_SIZE + 26, 4, 12).fill(0x3a3d3e);
+    }
+  } else {
+    // Glasshouse sunlit limestone walkways
+    g.rect(fx, fy, fw, fh).fill(0xd9d2c0);
+    for (let sy = fy; sy < fy + fh; sy += 32) {
+      for (let sx = fx; sx < fx + fw; sx += 32) {
+        const tint = ((sx + sy) / 32) % 2 === 0 ? 0xe0d9c8 : 0xd3ccb9;
+        g.roundRect(sx + 1, sy + 1, 30, 30, 2)
+          .fill(tint)
+          .stroke({ width: 1.0, color: 0xa89f8b, alpha: 0.65 });
+      }
+    }
+
+    // 4 Stone-curbed raised soil beds (`map.interiorBedRects`)
+    for (const bed of map.interiorBedRects ?? []) {
+      const bx = bed.minTx * TILE_SIZE;
+      const by = bed.minTy * TILE_SIZE;
+      const bw = (bed.maxTx - bed.minTx + 1) * TILE_SIZE;
+      const bh = (bed.maxTy - bed.minTy + 1) * TILE_SIZE;
+      // Soft drop shadow around stone planter curb
+      g.roundRect(bx - 5, by - 3, bw + 10, bh + 12, 8).fill({ color: 0x262115, alpha: 0.22 });
+      // Warm highland limestone planter curb
+      g.roundRect(bx - 6, by - 6, bw + 12, bh + 12, 7)
+        .fill(0xc4b9a1)
+        .stroke({ width: 2.0, color: PALETTE.espressoInk });
+      // Rich dark-compost raised planter soil bed interior
+      g.roundRect(bx + 2, by + 2, bw - 4, bh - 4, 4)
+        .fill(0x886442)
+        .stroke({ width: 1.4, color: 0x5c3e25 });
+    }
+  }
+
+  // Interior walls: north paneled wall (row 0) + sunlit windows + wainscoting
+  const northWallColor =
+    floorKind === 'glasshouse_stone'
+      ? 0xbce3da
+      : floorKind === 'flagstone'
+        ? 0x79766f
+        : 0x8f623d;
+  g.rect(0, 0, worldW, TILE_SIZE).fill(northWallColor);
+  g.rect(0, TILE_SIZE - 14, worldW, 14)
+    .fill(floorKind === 'glasshouse_stone' ? 0x4b6e58 : 0x5e3c23)
+    .stroke({ width: 1.8, color: PALETTE.espressoInk });
+
+  if (floorKind === 'glasshouse_stone') {
+    // Glasshouse continuous conservatory glass panes & sage timber mullions along perimeter
+    for (let x = 24; x < worldW - 24; x += 48) {
+      g.rect(x, 6, 8, TILE_SIZE - 18).fill(0x4b6e58).stroke({ width: 1.4, color: PALETTE.espressoInk });
+      g.poly([x + 12, 8, x + 28, 8, x + 18, TILE_SIZE - 16, x + 4, TILE_SIZE - 16], true).fill({
+        color: 0xffffff,
+        alpha: 0.38,
+      });
+    }
+  } else {
+    // Two cozy sunlit framed windows on north wall
+    for (const wx of [TILE_SIZE * 2, worldW - TILE_SIZE * 3]) {
+      g.roundRect(wx, 12, 54, 34, 4)
+        .fill(0x52341c)
+        .stroke({ width: 1.8, color: PALETTE.espressoInk });
+      g.roundRect(wx + 5, 17, 44, 24, 2).fill(0xdaeef2);
+      g.moveTo(wx + 27, 17).lineTo(wx + 27, 41).stroke({ width: 1.5, color: 0x52341c });
+      g.moveTo(wx + 5, 29).lineTo(wx + 49, 29).stroke({ width: 1.5, color: 0x52341c });
+    }
+  }
+
+  // Interior room perimeter border stroke + open exit doorway gap along south wall
+  g.rect(fx, fy, fw, fh).stroke({ width: 2.2, color: PALETTE.espressoInk });
+  for (const warp of map.warps) {
+    if (warp.ty === map.rows - 1 || warp.ty === map.rows - 2) {
+      const dx = warp.tx * TILE_SIZE + 4;
+      const dy = (map.rows - 1) * TILE_SIZE;
+      g.rect(dx, dy - 4, TILE_SIZE - 8, TILE_SIZE + 4).fill(
+        floorKind === 'wood' ? 0xb58652 : floorKind === 'flagstone' ? 0x8d8a82 : 0xcfc7b4
+      );
+      // Warm daylight threshold strip at south exit doorway
+      g.rect(dx + 4, dy + 16, TILE_SIZE - 16, 12).fill({ color: 0xf7e6b7, alpha: 0.5 });
+    }
+  }
+
+  // Phase 8A-2 chalk-lined floor station pad outlines (Wet Mill & Roastery)
+  for (const pad of map.stationPads ?? []) {
+    const px = pad.tx * TILE_SIZE + 6;
+    const py = pad.ty * TILE_SIZE + 6;
+    const pw = pad.width * TILE_SIZE - 12;
+    const ph = pad.height * TILE_SIZE - 12;
+    g.roundRect(px, py, pw, ph, 6)
+      .fill({ color: 0x3b2c1e, alpha: 0.12 })
+      .stroke({ width: 1.6, color: 0xede2c8, alpha: 0.65 });
+    // Corner anchor brackets
+    g.rect(px + 4, py + 4, 10, 3).fill({ color: 0xede2c8, alpha: 0.8 });
+    g.rect(px + pw - 14, py + 4, 10, 3).fill({ color: 0xede2c8, alpha: 0.8 });
+    g.rect(px + 4, py + ph - 7, 10, 3).fill({ color: 0xede2c8, alpha: 0.8 });
+    g.rect(px + pw - 14, py + ph - 7, 10, 3).fill({ color: 0xede2c8, alpha: 0.8 });
+  }
+
+  // Subtle top interior wall drop shadow onto the floor
+  g.rect(fx, fy, fw, 14).fill({ color: 0x1d1610, alpha: 0.18 });
+
+  const frame = new Rectangle(0, 0, worldW, worldH);
+  const bakedBackTexture = renderer.generateTexture({
+    target: g,
+    resolution: 1,
+    antialias: true,
+    frame,
+  });
+  g.destroy(true);
+
+  const bakedSprite = new Sprite(bakedBackTexture);
+  bakedSprite.position.set(0, 0);
+  backLayer.addChild(bakedSprite);
+  backLayer.addChild(waterAnimLayer);
+
+  return { bakedBackTexture };
+}
+
 export function buildOrganicBackLayer(
   renderer: Renderer,
   backLayer: Container,
@@ -460,6 +655,9 @@ export function buildOrganicBackLayer(
   tiles: TileData[][],
   registry: SpriteRegistry
 ): { bakedBackTexture: Texture } {
+  if (map.isInterior) {
+    return buildInteriorBackLayer(renderer, backLayer, waterAnimLayer, map);
+  }
   const worldW = map.cols * TILE_SIZE;
   const worldH = map.rows * TILE_SIZE;
   const g = new Graphics();
@@ -643,11 +841,14 @@ export function buildOrganicBackLayer(
   }
 
   // 4. Organic Meadow Grass Blades, Clovers & Occasional Tiny Wildflower Dots
+  // Plantable meadow grass tufts live on the clearable `decorLayer` above `soilLayer`
+  // so hoeing auto-clears them with a grass-pop particle burst in one action.
   for (let ty = 0; ty < map.rows; ty++) {
     for (let tx = 0; tx < map.cols; tx++) {
       const tile = tiles[ty][tx];
       if (tile.terrain !== 'meadow' && tile.terrain !== 'terrace_grass') continue;
       if (tile.prop !== 'none') continue;
+      if (tile.plantable) continue;
 
       const h = tileHash(tx, ty, 73);
       const x = tx * TILE_SIZE;
@@ -661,7 +862,7 @@ export function buildOrganicBackLayer(
         const cx = x + 14 + (h % 36);
         const cy = y + 16 + ((h >>> 4) % 34);
         drawCloverSprig(g, cx, cy);
-      } else if (h % 19 === 3 && !tile.plantable) {
+      } else if (h % 19 === 3) {
         const fx = x + 16 + (h % 32);
         const fy = y + 16 + ((h >>> 6) % 32);
         g.circle(fx, fy, 2.1).fill({ color: PALETTE.parchment, alpha: 0.82 });
@@ -980,6 +1181,19 @@ export function buildOrganicBackLayer(
     bridge.scale.set(WORLD_SPRITE_SCALE);
     bridge.position.set(bridgeCenterX, map.bridgeRow * TILE_SIZE + 32);
     backLayer.addChild(bridge);
+
+    // Double-row bridge (e.g. Processing Terrace east creek bridge at ty=9..10)
+    const nextRow = map.bridgeRow + 1;
+    if (
+      nextRow < map.rows &&
+      map.waterCols.some((c) => tiles[nextRow]?.[c]?.terrain === 'bridge')
+    ) {
+      const bridge2 = new Sprite(registry.bridge);
+      bridge2.anchor.set(0.5, 0.5);
+      bridge2.scale.set(WORLD_SPRITE_SCALE);
+      bridge2.position.set(bridgeCenterX, nextRow * TILE_SIZE + 32);
+      backLayer.addChild(bridge2);
+    }
   }
 
   return { bakedBackTexture };
@@ -1113,6 +1327,36 @@ export function syncDynamicGroundLayer(
       addTileSprite(getConnectedSoilTexture(registry, false, item.bedMask), item.tx, item.ty);
     }
 
+    // 2a-ii. Seamless diagonal & inner-corner soil bridges on soilLayer above groundLayer
+    // Outer corners round ONLY when both adjacent cardinal neighbors are untilled; when two
+    // tilled tiles meet diagonally (or share a concave vertex), bridge cleanly with uniform soil
+    // so green crescent wedges never leak between adjacent beds.
+    const diagBridgeG = new Graphics();
+    const diagBridges: Array<{ cx: number; cy: number }> = [];
+    const bridgeR = du(3.9);
+    for (const item of tilledList) {
+      const { tx, ty } = item;
+      // SE diagonal bridge between (tx, ty) and (tx+1, ty+1)
+      if (isTilled(tx + 1, ty + 1) && (!isTilled(tx + 1, ty) || !isTilled(tx, ty + 1))) {
+        const cx = (tx + 1) * TILE_SIZE;
+        const cy = (ty + 1) * TILE_SIZE;
+        diagBridges.push({ cx, cy });
+        diagBridgeG.circle(cx, cy, bridgeR).fill(PALETTE.soilDry);
+      }
+      // SW diagonal bridge between (tx, ty) and (tx-1, ty+1)
+      if (isTilled(tx - 1, ty + 1) && (!isTilled(tx - 1, ty) || !isTilled(tx, ty + 1))) {
+        const cx = tx * TILE_SIZE;
+        const cy = (ty + 1) * TILE_SIZE;
+        diagBridges.push({ cx, cy });
+        diagBridgeG.circle(cx, cy, bridgeR).fill(PALETTE.soilDry);
+      }
+    }
+    if (diagBridges.length > 0) {
+      groundSurfaceLayer.addChild(diagBridgeG);
+    } else {
+      diagBridgeG.destroy();
+    }
+
     // 2b. Single world-space masked container clipping both continuous earthen wash and
     //     4-bit connected organic wet overlays cleanly inside the rounded garden-bed contour
     const soilOverlayClipped = new Container();
@@ -1138,6 +1382,9 @@ export function syncDynamicGroundLayer(
         worldPts[i + 1] = points[i + 1] + oy;
       }
       soilBedMaskG.poly(worldPts, true).fill(0xffffff);
+    }
+    for (const br of diagBridges) {
+      soilBedMaskG.circle(br.cx, br.cy, bridgeR).fill(0xffffff);
     }
     soilOverlayClipped.addChild(soilBedMaskG);
     soilOverlayClipped.mask = soilBedMaskG;
@@ -1214,21 +1461,9 @@ export function syncDynamicGroundLayer(
 
     groundSurfaceLayer.addChild(soilOverlayClipped);
 
-    // 2d. Concave inner-corner grass fillets & exposed meadow transition skirts
+    // 2d. Exposed outer meadow transition skirts only (never green inner-corner wedges inside tilled beds)
     for (const item of tilledList) {
-      const { tx, ty, bedMask, wet } = item;
-      const soilInnerMask = computeInnerCornerMask(tx, ty, bedMask, isTilled);
-      if (soilInnerMask !== 0) {
-        for (const [cornerBit, cornerDir] of innerCornerChecks) {
-          if (hasInnerCorner(soilInnerMask, cornerBit)) {
-            addTileSprite(
-              getConnectedSoilInnerCorner(registry, wet, cornerDir, tx, ty),
-              tx,
-              ty
-            );
-          }
-        }
-      }
+      const { tx, ty, bedMask } = item;
 
       const edgeChecks: Array<[number, CardinalDir, number, number]> = [
         [BIT_N, 'n', tx, ty - 1],
@@ -1238,7 +1473,7 @@ export function syncDynamicGroundLayer(
       ];
       for (const [bit, dir, nx, ny] of edgeChecks) {
         if (isEdgeExposed(bedMask, bit) && isGrassTile(nx, ny) && !pathCoordSet.has(`${nx},${ny}`)) {
-          addTileSprite(getEdgeGrassSkirt(registry, dir, tx, ty, false), tx, ty, 0.72);
+          addTileSprite(getEdgeGrassSkirt(registry, dir, tx, ty, false), tx, ty, 0.58);
         }
       }
     }
@@ -1255,3 +1490,15 @@ export function syncDynamicGroundLayer(
     groundSurfaceLayer.cacheAsTexture(false);
   }
 }
+
+/** Explicitly releases `groundSurfaceLayer`'s cached RenderTexture & child sprites on map swap. */
+export function disposeCachedGroundLayer(groundSurfaceLayer: Container): void {
+  if (groundSurfaceLayer.isCachedAsTexture) {
+    groundSurfaceLayer.cacheAsTexture(false);
+  }
+  const oldChildren = groundSurfaceLayer.removeChildren();
+  for (const child of oldChildren) {
+    child.destroy({ children: true, texture: false });
+  }
+}
+

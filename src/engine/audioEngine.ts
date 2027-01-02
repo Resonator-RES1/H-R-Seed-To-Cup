@@ -12,17 +12,22 @@ import { createSeededRng, hashSeed, RngFn } from './prng';
 
 const audioRng: RngFn = createSeededRng(hashSeed('hearth-roast-audio-v1'));
 
+export type RainAcousticMode = 'exterior' | 'interior_muffled' | 'glasshouse_patter';
+
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private rainGain: GainNode | null = null;
   private rainSource: AudioBufferSourceNode | null = null;
+  private rainLp: BiquadFilterNode | null = null;
+  private rainHp: BiquadFilterNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private pinkNoiseBuffer: AudioBuffer | null = null;
 
   private volume = 0.7;
   private muted = false;
   private rainActive = false;
+  private rainMode: RainAcousticMode = 'exterior';
   private unlockBound = false;
   private visibilityBound = false;
   private suspendedByVisibility = false;
@@ -309,6 +314,12 @@ export class AudioEngine {
     this.playNoiseBurst(0.11, 'bandpass', 540, 260, 1.4, 0.18, 0.01, true);
   }
 
+  /** Pickaxe Untill — gentle earth-pat & turf settle sound */
+  public playUntillPat(): void {
+    this.playTone(115, 72, 0.11, 'sine', 0.22);
+    this.playNoiseBurst(0.13, 'bandpass', 420, 210, 1.2, 0.14, 0.015, true);
+  }
+
   /** Pickaxe — crisp metallic stone clink */
   public playPickaxe(): void {
     this.playTone(1240, 820, 0.09, 'triangle', 0.2);
@@ -436,8 +447,9 @@ export class AudioEngine {
 
   // ── Ambient Rain Loop ────────────────────────────────────────────────────
 
-  public setRainAmbient(active: boolean): void {
+  public setRainAmbient(active: boolean, mode: RainAcousticMode = 'exterior'): void {
     this.rainActive = active;
+    this.rainMode = mode;
     if (!this.ctx) {
       // Do not force-create AudioContext before user gesture; will sync on unlock()
       return;
@@ -450,7 +462,7 @@ export class AudioEngine {
     if (!ctx || !this.masterGain) return;
 
     if (this.rainActive) {
-      if (!this.rainSource || !this.rainGain) {
+      if (!this.rainSource || !this.rainGain || !this.rainLp || !this.rainHp) {
         const src = ctx.createBufferSource();
         src.buffer = this.getPinkNoiseBuffer(ctx);
         src.loop = true;
@@ -475,8 +487,29 @@ export class AudioEngine {
 
         this.rainSource = src;
         this.rainGain = gain;
+        this.rainLp = lp;
+        this.rainHp = hp;
       }
-      this.rainGain.gain.setTargetAtTime(0.11, ctx.currentTime, 0.45);
+
+      if (this.rainMode === 'interior_muffled') {
+        // Cozy muffled indoor rain hush
+        this.rainHp.frequency.setTargetAtTime(110, ctx.currentTime, 0.25);
+        this.rainLp.frequency.setTargetAtTime(420, ctx.currentTime, 0.25);
+        this.rainLp.Q.setTargetAtTime(0.6, ctx.currentTime, 0.25);
+        this.rainGain.gain.setTargetAtTime(0.055, ctx.currentTime, 0.35);
+      } else if (this.rainMode === 'glasshouse_patter') {
+        // Resonant soft rain-on-glass conservatory patter
+        this.rainHp.frequency.setTargetAtTime(980, ctx.currentTime, 0.25);
+        this.rainLp.frequency.setTargetAtTime(2450, ctx.currentTime, 0.25);
+        this.rainLp.Q.setTargetAtTime(1.4, ctx.currentTime, 0.25);
+        this.rainGain.gain.setTargetAtTime(0.085, ctx.currentTime, 0.35);
+      } else {
+        // Open highland rainfall
+        this.rainHp.frequency.setTargetAtTime(260, ctx.currentTime, 0.25);
+        this.rainLp.frequency.setTargetAtTime(1150, ctx.currentTime, 0.25);
+        this.rainLp.Q.setTargetAtTime(0.7, ctx.currentTime, 0.25);
+        this.rainGain.gain.setTargetAtTime(0.11, ctx.currentTime, 0.45);
+      }
     } else if (this.rainGain) {
       this.rainGain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.35);
     }
@@ -497,6 +530,8 @@ export class AudioEngine {
       this.rainSource = null;
     }
     this.rainGain = null;
+    this.rainLp = null;
+    this.rainHp = null;
   }
 }
 

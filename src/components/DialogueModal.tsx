@@ -11,7 +11,8 @@ import {
   RegularId,
   formatProcessingMethod,
 } from '../engine/worldConfig';
-import { useGameStore } from '../state/gameStore';
+import { describeFreshnessBadge, resolveCoffeeGrade } from '../sim/freshness';
+import { canDismissActiveModal, useGameStore } from '../state/gameStore';
 import { ItemIcon } from './ItemIcons';
 
 const INK = '#2B1B17';
@@ -235,15 +236,24 @@ export function DialogueModal() {
     }
   };
 
+  const stopProp = (e: React.SyntheticEvent) => {
+    e.stopPropagation();
+  };
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="dialogue-modal-title"
       data-testid="dialogue-modal"
+      onPointerDown={stopProp}
+      onTouchStart={stopProp}
       className="pointer-events-auto fixed inset-0 z-30 flex items-end justify-center bg-[#2B1B17]/45 p-3 sm:items-center sm:p-4"
       onClick={(e) => {
-        if (e.target === e.currentTarget) {
+        if (
+          e.target === e.currentTarget &&
+          canDismissActiveModal(useGameStore.getState().modalOpenedAtMs)
+        ) {
           setActiveDialogueRegularId(null);
         }
       }}
@@ -349,6 +359,17 @@ export function DialogueModal() {
                 const itemDef = ITEM_REGISTRY[slot.itemId];
                 const match = evaluateRegularCoffeeMatch(regularId, slot);
                 const selected = activeBag?.idx === idx;
+                const freshBadge = describeFreshnessBadge(
+                  'roasted',
+                  {
+                    grade: resolveCoffeeGrade(slot.grade, slot.quality),
+                    ageDays: slot.ageDays ?? 0,
+                    barrelAged: slot.barrelAged,
+                    exoticMicroLot: slot.exoticMicroLot,
+                    vacuumLocked: slot.vacuumLocked,
+                  },
+                  'backpack'
+                );
                 return (
                   <button
                     key={idx}
@@ -364,13 +385,32 @@ export function DialogueModal() {
                     <ItemIcon itemId={slot.itemId} className="h-8 w-8 shrink-0" />
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-xs font-extrabold text-[#2B1B17]">
-                        {slot.quality === 'specialty' ? '★ ' : ''}
-                        {itemDef.shortName}
+                        {slot.quality === 'specialty' || slot.grade === 'specialty' ? '★ ' : ''}
+                        {slot.customBlendName ?? itemDef.shortName}
                       </div>
-                      <div className="font-mono-num text-[10px] font-bold text-[#5C4234]">
+                      <div className="font-mono-num truncate text-[10px] font-bold text-[#5C4234]">
                         {slot.qty} kg · +{match.payoutCoins}c
                         {match.isFavorite ? ' · ★ Fav' : ''}
                       </div>
+                      {(freshBadge || slot.barrelAged || slot.exoticMicroLot) && (
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[9px] font-extrabold">
+                          {freshBadge && (
+                            <span
+                              className={
+                                freshBadge.isPeakRested ? 'text-[#C4512D]' : 'text-[#6A4E3B]'
+                              }
+                            >
+                              {freshBadge.label}
+                            </span>
+                          )}
+                          {slot.barrelAged && (
+                            <span className="text-[#8E650C]">· Barrel-Aged</span>
+                          )}
+                          {slot.exoticMicroLot && (
+                            <span className="text-[#6E345A]">· Exotic</span>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </button>
                 );

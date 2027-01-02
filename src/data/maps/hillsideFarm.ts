@@ -94,6 +94,14 @@ const HILLSIDE_FARM_BASE: Omit<FarmMapConfig, 'pathsMask'> = {
     minTy: 5,
     maxTy: 13,
   },
+  shadeTreeExclusionZones: [
+    // North terrace buildings, cabin porch, roaster, drying rack
+    { minTx: 4, maxTx: 20, minTy: 0, maxTy: 4 },
+    // West bridge & approaches
+    { minTx: 0, maxTx: 4, minTy: 8, maxTy: 10 },
+    // East trailhead warp road
+    { minTx: 20, maxTx: 23, minTy: 6, maxTy: 9 },
+  ],
   warpToCityTiles: [
     { tx: 22, ty: 6 },
     { tx: 23, ty: 7 },
@@ -101,11 +109,23 @@ const HILLSIDE_FARM_BASE: Omit<FarmMapConfig, 'pathsMask'> = {
   ],
   warps: [
     {
+      tx: 0,
+      ty: 9,
+      targetMap: 'processing_terrace',
+      targetTx: 30,
+      targetTy: 9,
+      arrivalFacing: 'left',
+      triggerMode: 'walk',
+      label: '← Processing Terrace',
+    },
+    {
       tx: 23,
       ty: 7,
       targetMap: 'highland_town',
       targetTx: 1,
       targetTy: 18,
+      arrivalFacing: 'right',
+      triggerMode: 'walk',
       label: 'TO TOWN → Highland Village',
     },
     {
@@ -114,7 +134,20 @@ const HILLSIDE_FARM_BASE: Omit<FarmMapConfig, 'pathsMask'> = {
       targetMap: 'highland_town',
       targetTx: 1,
       targetTy: 18,
+      arrivalFacing: 'right',
+      triggerMode: 'walk',
       label: 'TO TOWN → Highland Village',
+    },
+    {
+      tx: 18,
+      ty: 2,
+      targetMap: 'cabin_interior',
+      targetTx: 5,
+      targetTy: 7,
+      arrivalFacing: 'up',
+      triggerMode: 'interact',
+      requiresBuilding: 'cabin',
+      label: 'Enter Farmhouse Cabin',
     },
   ],
   buildings: [
@@ -150,6 +183,7 @@ const HILLSIDE_FARM_BASE: Omit<FarmMapConfig, 'pathsMask'> = {
     {
       id: 'cabin',
       prop: 'cabin',
+      buildingLotId: 'cabin',
       anchor: { tx: 18, ty: 2 },
       interactTile: { tx: 18, ty: 3 },
       sortTileOffset: -1.0,

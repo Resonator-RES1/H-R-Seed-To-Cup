@@ -30,9 +30,17 @@ import { StructuresTextures, compileStructuresCategory } from './art/categories/
 import { TerrainTextures, compileTerrainCategory } from './art/categories/terrain';
 import { VillagePropsTextures, compileVillagePropsCategory } from './art/categories/villageProps';
 import {
+  EstateBuildingsTextures,
+  compileEstateBuildingsCategory,
+} from './art/categories/estateBuildings';
+import {
   VillageStructuresTextures,
   compileVillageStructuresCategory,
 } from './art/categories/villageStructures';
+import {
+  WetMillMachinesTextures,
+  compileWetMillMachinesCategory,
+} from './art/categories/wetMillMachines';
 import {
   SurfaceWashLibrary,
   createSurfaceWashLibrary,
@@ -72,6 +80,8 @@ export type SpriteRegistry = TerrainTextures &
   VillagePropsTextures &
   StructuresTextures &
   VillageStructuresTextures &
+  EstateBuildingsTextures &
+  WetMillMachinesTextures &
   CharacterTextures &
   FxTextures & {
     regulars: RegularTexturesMap;
@@ -342,6 +352,8 @@ export function createSpriteRegistry(
   const villageProps = compileVillagePropsCategory(renderer, washLib);
   const structures = compileStructuresCategory(renderer, washLib);
   const villageStructures = compileVillageStructuresCategory(renderer, washLib);
+  const estateBuildings = compileEstateBuildingsCategory(renderer, washLib);
+  const wetMillMachines = compileWetMillMachinesCategory(renderer, washLib);
   const characters = compileCharactersCategory(renderer, initialAppearance);
   const regulars = compileRegularsTextures(renderer);
   const fx = compileFxCategory(renderer);
@@ -353,6 +365,8 @@ export function createSpriteRegistry(
     ...villageProps,
     ...structures,
     ...villageStructures,
+    ...estateBuildings,
+    ...wetMillMachines,
     ...characters,
     ...fx,
     regulars,

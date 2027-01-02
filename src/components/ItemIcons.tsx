@@ -374,5 +374,265 @@ export function ItemIcon({
           <circle cx="17.5" cy="18.2" r="1.5" fill="#6F8F44" />
         </svg>
       );
+
+    case 'highland_inga_sapling':
+      return (
+        <svg viewBox="0 0 36 36" className={className} fill="none" aria-hidden="true">
+          <ellipse cx="18" cy="29.5" rx="7.5" ry="3.1" fill="#8B6242" stroke={INK} strokeWidth="1.8" />
+          <path d="M18 28.5V16" stroke="#6E4B32" strokeWidth="3.2" strokeLinecap="round" />
+          <path d="M18 28.5V16" stroke={INK} strokeWidth="1.4" strokeLinecap="round" />
+          <path
+            d="M18 17C12.2 16.4 8.2 13.6 7.5 10C12.4 9.5 16.2 12.2 18 17Z"
+            fill="#689E54"
+            stroke={INK}
+            strokeWidth="1.8"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M18 16.4C23.8 15.8 27.8 13 28.5 9.4C23.6 9 19.8 11.6 18 16.4Z"
+            fill="#7FB464"
+            stroke={INK}
+            strokeWidth="1.8"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M18 15.5C15.5 10.6 16.4 7.4 18 5.6C19.6 7.4 20.5 10.6 18 15.5Z"
+            fill="#93C776"
+            stroke={INK}
+            strokeWidth="1.7"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+
+    case 'highland_ore':
+      return (
+        <svg viewBox="0 0 36 36" className={className} fill="none" aria-hidden="true">
+          <path
+            d="M6.5 24.5L10 13.5L19 8.5L28 14L30 24.5L22.5 29.5H11.5Z"
+            fill="#6E6A67"
+            stroke={INK}
+            strokeWidth="2.1"
+            strokeLinejoin="round"
+          />
+          <path d="M10.5 14L19 9.5L22 17L13.5 19.5Z" fill="#928D87" />
+          <path d="M19 21.5L27.6 18.5L29.2 24.2L22.5 28.8Z" fill="#514D4A" />
+          {/* Warm copper-bronze metallic veins */}
+          <path
+            d="M13 15.5L17.2 13L18.5 16.8L14.5 18.2Z"
+            fill="#D4844A"
+            stroke={INK}
+            strokeWidth="1.2"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M21 15L25.5 16.2L24.5 20.2L20 19Z"
+            fill="#E3A363"
+            stroke={INK}
+            strokeWidth="1.2"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M14.2 22.8L19.4 21.8L18.4 26L13.6 25.4Z"
+            fill="#C7733A"
+            stroke={INK}
+            strokeWidth="1.2"
+            strokeLinejoin="round"
+          />
+          <circle cx="15.4" cy="14.9" r="0.9" fill="#FFF3D6" />
+          <circle cx="23.2" cy="17.2" r="0.9" fill="#FFF3D6" />
+        </svg>
+      );
+
+    case 'pulped_arabica':
+    case 'pulped_bourbon':
+    case 'pulped_geisha': {
+      const golden = itemId === 'pulped_bourbon';
+      const pearl = itemId === 'pulped_geisha';
+      return (
+        <svg viewBox="0 0 36 36" className={className} fill="none" aria-hidden="true">
+          {/* Honey-amber sticky mucilage halo */}
+          <ellipse cx="18" cy="19.5" rx="11.2" ry="10.2" fill="#E8A946" opacity="0.42" />
+          <ellipse
+            cx="15"
+            cy="20"
+            rx="6.4"
+            ry="8.2"
+            transform="rotate(-18 15 20)"
+            fill="#D98D2B"
+            stroke={INK}
+            strokeWidth="2.0"
+          />
+          <ellipse
+            cx="21.5"
+            cy="19"
+            rx="6.2"
+            ry="8.0"
+            transform="rotate(14 21.5 19)"
+            fill="#E8A946"
+            stroke={INK}
+            strokeWidth="2.0"
+          />
+          <path d="M13.5 14.5C15.5 18 14.6 21.6 16.2 25.2" stroke="#8C4E18" strokeWidth="1.5" strokeLinecap="round" />
+          <path d="M20.5 13.8C22 17.2 21 20.8 22.5 24.4" stroke="#8C4E18" strokeWidth="1.5" strokeLinecap="round" />
+          {/* Sticky golden mucilage drip */}
+          <path
+            d="M25.5 24.5C27 26.8 26.4 29.5 24.4 29.5C22.4 29.5 22.2 26.8 25.5 24.5Z"
+            fill="#F2C057"
+            stroke={INK}
+            strokeWidth="1.3"
+          />
+          <circle cx="19.5" cy="14.5" r="1.4" fill="#FFF3C8" />
+          {golden && <circle cx="27.2" cy="10.2" r="3.4" fill="#E8B931" stroke={INK} strokeWidth="1.4" />}
+          {pearl && <circle cx="27.2" cy="10.2" r="3.4" fill="#F2C9D0" stroke={INK} strokeWidth="1.4" />}
+        </svg>
+      );
+    }
+
+    case 'washed_arabica':
+    case 'washed_bourbon':
+    case 'washed_geisha': {
+      const golden = itemId === 'washed_bourbon';
+      const pearl = itemId === 'washed_geisha';
+      return (
+        <svg viewBox="0 0 36 36" className={className} fill="none" aria-hidden="true">
+          {/* Clean aqua rinse shimmer */}
+          <ellipse cx="18" cy="24.5" rx="11.5" ry="4.5" fill="#9ED3E3" stroke={INK} strokeWidth="1.6" />
+          <ellipse
+            cx="15"
+            cy="19"
+            rx="6.0"
+            ry="7.8"
+            transform="rotate(-16 15 19)"
+            fill="#E8E4D3"
+            stroke={INK}
+            strokeWidth="2.0"
+          />
+          <ellipse
+            cx="21.4"
+            cy="18.6"
+            rx="6.0"
+            ry="7.8"
+            transform="rotate(14 21.4 18.6)"
+            fill="#F4F0E2"
+            stroke={INK}
+            strokeWidth="2.0"
+          />
+          <path d="M13.6 14C15.2 17.4 14.5 20.8 16 24" stroke="#7E8D78" strokeWidth="1.4" strokeLinecap="round" />
+          <path d="M20.4 13.6C21.8 17 21 20.4 22.3 23.6" stroke="#7E8D78" strokeWidth="1.4" strokeLinecap="round" />
+          {/* Crisp water droplet */}
+          <path
+            d="M10.5 7.2C12.2 10.2 12.6 12.4 10.5 13.2C8.4 12.4 8.8 10.2 10.5 7.2Z"
+            fill="#6FBCE0"
+            stroke={INK}
+            strokeWidth="1.4"
+          />
+          {golden && <circle cx="27.2" cy="10.2" r="3.4" fill="#E8B931" stroke={INK} strokeWidth="1.4" />}
+          {pearl && <circle cx="27.2" cy="10.2" r="3.4" fill="#F2C9D0" stroke={INK} strokeWidth="1.4" />}
+        </svg>
+      );
+    }
+
+    case 'fermented_arabica':
+    case 'fermented_bourbon':
+    case 'fermented_geisha': {
+      const golden = itemId === 'fermented_bourbon';
+      const pearl = itemId === 'fermented_geisha';
+      return (
+        <svg viewBox="0 0 36 36" className={className} fill="none" aria-hidden="true">
+          {/* Sealed fermentation bubbles */}
+          <circle cx="11.5" cy="9.5" r="2.2" fill="#D59BE3" stroke={INK} strokeWidth="1.2" />
+          <circle cx="17.5" cy="7.5" r="1.7" fill="#E8C2F2" stroke={INK} strokeWidth="1.1" />
+          <circle cx="23.5" cy="10" r="2.0" fill="#D59BE3" stroke={INK} strokeWidth="1.2" />
+          {/* Deep wine-plum fermented cherries */}
+          <circle cx="13.5" cy="21.5" r="6.8" fill="#6F2B4E" stroke={INK} strokeWidth="2.0" />
+          <circle cx="22.8" cy="22" r="6.8" fill="#8C375F" stroke={INK} strokeWidth="2.0" />
+          <circle cx="18.2" cy="16.4" r="5.6" fill="#7D3156" stroke={INK} strokeWidth="1.9" />
+          <circle cx="11.4" cy="19.2" r="1.6" fill="#E39FC2" />
+          <circle cx="20.8" cy="19.6" r="1.6" fill="#E39FC2" />
+          <circle cx="16.5" cy="14.6" r="1.3" fill="#F0BBD7" />
+          {golden && <circle cx="28" cy="10" r="3.4" fill="#E8B931" stroke={INK} strokeWidth="1.4" />}
+          {pearl && <circle cx="28" cy="10" r="3.4" fill="#F2C9D0" stroke={INK} strokeWidth="1.4" />}
+        </svg>
+      );
+    }
+
+    case 'parchment_arabica':
+    case 'parchment_bourbon':
+    case 'parchment_geisha': {
+      const golden = itemId === 'parchment_bourbon';
+      const pearl = itemId === 'parchment_geisha';
+      return (
+        <svg viewBox="0 0 36 36" className={className} fill="none" aria-hidden="true">
+          <ellipse
+            cx="15"
+            cy="20"
+            rx="6.4"
+            ry="8.2"
+            transform="rotate(-18 15 20)"
+            fill="#E2CFA6"
+            stroke={INK}
+            strokeWidth="2.0"
+          />
+          <ellipse
+            cx="21.6"
+            cy="19"
+            rx="6.4"
+            ry="8.2"
+            transform="rotate(14 21.6 19)"
+            fill="#EFE0BE"
+            stroke={INK}
+            strokeWidth="2.0"
+          />
+          {/* Crisp parchment seam & papery sheen */}
+          <path d="M13.6 14.5C15.4 18 14.6 21.5 16.2 25.2" stroke="#9B8257" strokeWidth="1.5" strokeLinecap="round" />
+          <path d="M20.6 13.8C22 17.2 21.2 20.8 22.6 24.4" stroke="#9B8257" strokeWidth="1.5" strokeLinecap="round" />
+          <path d="M18.6 13.2L19.8 15.8" stroke="#FFF9E8" strokeWidth="1.4" strokeLinecap="round" />
+          {golden && <circle cx="27.2" cy="10.2" r="3.4" fill="#E8B931" stroke={INK} strokeWidth="1.4" />}
+          {pearl && <circle cx="27.2" cy="10.2" r="3.4" fill="#F2C9D0" stroke={INK} strokeWidth="1.4" />}
+        </svg>
+      );
+    }
+
+    case 'cutting_arabica':
+    case 'cutting_bourbon':
+    case 'cutting_geisha': {
+      const golden = itemId === 'cutting_bourbon';
+      const pearl = itemId === 'cutting_geisha';
+      const berry = pearl ? '#F2C9D0' : golden ? '#E8B931' : '#D63C2B';
+      return (
+        <svg viewBox="0 0 36 36" className={className} fill="none" aria-hidden="true">
+          {/* Diagonally clipped propagation stem */}
+          <path d="M10 29L24 10" stroke="#6E4B32" strokeWidth="3.6" strokeLinecap="round" />
+          <path d="M10 29L24 10" stroke={INK} strokeWidth="1.5" strokeLinecap="round" />
+          {/* Fresh grafted leaves */}
+          <path
+            d="M17.5 19C11.5 18 8 14.5 8.5 10.5C13.5 10.8 16.5 14 17.5 19Z"
+            fill="#5C9448"
+            stroke={INK}
+            strokeWidth="1.8"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M20.5 15.2C26.2 14.5 29.2 11.2 28.5 7.4C23.6 7.8 21 10.8 20.5 15.2Z"
+            fill="#76B15C"
+            stroke={INK}
+            strokeWidth="1.8"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M16.5 20.5C22.4 20.8 26 23.8 25.5 27.6C20.5 27.4 17.6 24.4 16.5 20.5Z"
+            fill="#6CA353"
+            stroke={INK}
+            strokeWidth="1.8"
+            strokeLinejoin="round"
+          />
+          {/* Varietal bud marker */}
+          <circle cx="24.2" cy="10.2" r="3.1" fill={berry} stroke={INK} strokeWidth="1.5" />
+          {/* Graft tape wrap */}
+          <rect x="9.5" y="24.5" width="6.2" height="3.2" rx="1" transform="rotate(-38 9.5 24.5)" fill="#E9D8B8" stroke={INK} strokeWidth="1.3" />
+        </svg>
+      );
+    }
   }
 }

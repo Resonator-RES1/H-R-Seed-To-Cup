@@ -23,12 +23,21 @@ export interface FxTextures {
   particle_smoke: Texture;
   particle_speed: Texture;
   particle_leaf: Texture;
+  particle_grass: Texture;
   particle_dust: Texture;
   particle_steam: Texture;
   particle_petal: Texture;
   particle_firefly: Texture;
   particle_mist: Texture;
   particle_foam: Texture;
+  decor_grass_tufts: Texture[];
+  emote_bubble_bg: Texture;
+  emote_coffee: Texture;
+  emote_sketch: Texture;
+  emote_loaf: Texture;
+  emote_leaf: Texture;
+  emote_dots: Texture;
+  emote_smile: Texture;
   critter_bird_perched: Texture;
   critter_bird_flap_up: Texture;
   critter_bird_flap_down: Texture;
@@ -348,6 +357,14 @@ export function compileFxCategory(renderer: Renderer): FxTextures {
         .stroke(tier2Stroke(0x7a3312, 1.1));
       g.moveTo(3.5, 7).lineTo(14.5, 7).stroke({ width: 0.9, color: 0x9a4719 });
     }),
+    particle_grass: make(16, 14, (g) => {
+      g.moveTo(2, 11)
+        .quadraticCurveTo(7, 3, 14, 3)
+        .quadraticCurveTo(10, 9, 4, 12)
+        .closePath()
+        .fill(0x6b9342)
+        .stroke(tier2Stroke(0x3a5421, 1.0));
+    }),
     particle_dust: make(20, 20, (g) => {
       g.circle(8.5, 11, 5.2).fill({ color: 0xdcc6a0, alpha: 0.78 });
       g.circle(12.5, 10, 4.4).fill({ color: 0xebdcc0, alpha: 0.74 });
@@ -379,6 +396,103 @@ export function compileFxCategory(renderer: Renderer): FxTextures {
       g.moveTo(4, 11.5)
         .quadraticCurveTo(12, 13.5, 20, 11.5)
         .stroke({ width: 1.3, color: 0x9bd2e8, alpha: 0.65, cap: 'round' });
+    }),
+
+    // Clearable meadow grass tufts rendered on `decorLayer` above `soilLayer` (4 deterministic variants)
+    decor_grass_tufts: [0, 1, 2, 3].map((v) =>
+      make(28, 22, (g) => {
+        const lean = (v - 1.5) * 1.4;
+        const baseY = 18;
+        const bladeCol = v % 2 === 0 ? 0x5c7c37 : 0x67883f;
+        const hiCol = 0x80a34f;
+        // Soft ground root wash
+        g.ellipse(14, baseY + 1, 7.5, 2.6).fill({ color: 0x4f6d2e, alpha: 0.24 });
+        // 3–4 curved Ligne Claire meadow blades
+        g.moveTo(11, baseY)
+          .quadraticCurveTo(7 + lean * 0.4, baseY - 6, 5.5 + lean, baseY - 10.5)
+          .moveTo(14, baseY)
+          .quadraticCurveTo(13.5 + lean * 0.5, baseY - 7, 14.2 + lean, baseY - 13)
+          .moveTo(17, baseY)
+          .quadraticCurveTo(20 + lean * 0.4, baseY - 5.5, 22 + lean, baseY - 9.5)
+          .stroke({ width: 2.0, color: bladeCol, cap: 'round' });
+        g.moveTo(13.4, baseY - 1)
+          .quadraticCurveTo(13 + lean * 0.4, baseY - 6.5, 13.7 + lean, baseY - 11.5)
+          .stroke({ width: 1.0, color: hiCol, cap: 'round', alpha: 0.8 });
+        if (v === 2) {
+          // Tiny clover accent
+          g.circle(9.2, baseY - 2.2, 2.0).fill({ color: 0x739845, alpha: 0.85 });
+          g.circle(12.2, baseY - 2.2, 2.0).fill({ color: 0x739845, alpha: 0.85 });
+          g.circle(10.7, baseY - 4.4, 2.0).fill({ color: 0x84aa54, alpha: 0.9 });
+        }
+      })
+    ),
+
+    // Pooled diegetic NPC social emote bubble background & crisp 2x HiDPI Ligne Claire icons
+    emote_bubble_bg: make(36, 32, (g) => {
+      // Soft drop shadow
+      g.roundRect(3, 4, 30, 22, 9).fill({ color: 0x2b1b17, alpha: 0.2 });
+      // Parchment speech bubble body + bottom tail
+      g.poly([14, 23, 18, 29.5, 22, 23], true).fill(PALETTE.parchment);
+      g.roundRect(3, 2, 30, 22, 9)
+        .fill(PALETTE.parchment)
+        .stroke({ width: 1.8, color: ink, join: 'round' });
+      // Clean tail outline over bubble rim
+      g.moveTo(14.5, 23.6)
+        .lineTo(18, 29.2)
+        .lineTo(21.5, 23.6)
+        .stroke({ width: 1.7, color: ink, join: 'round', cap: 'round' });
+      // Mask seam where tail joins bubble
+      g.rect(15.2, 21.5, 5.6, 2.8).fill(PALETTE.parchment);
+    }),
+
+    emote_coffee: make(24, 20, (g) => {
+      // Steaming highland coffee cup
+      g.moveTo(9, 6).quadraticCurveTo(8, 3.5, 9.5, 1.8).stroke({ width: 1.3, color: 0x8a6d52, cap: 'round' });
+      g.moveTo(13, 6).quadraticCurveTo(12, 3.5, 13.5, 1.8).stroke({ width: 1.3, color: 0x8a6d52, cap: 'round' });
+      g.roundRect(6.5, 7.5, 10, 8.5, 2.5).fill(0xc4512d).stroke({ width: 1.5, color: ink });
+      g.arc(17, 11.5, 2.6, -Math.PI * 0.45, Math.PI * 0.45).stroke({ width: 1.5, color: ink, cap: 'round' });
+      g.moveTo(5.5, 17).lineTo(17.5, 17).stroke({ width: 1.6, color: ink, cap: 'round' });
+    }),
+
+    emote_sketch: make(24, 20, (g) => {
+      // Little sketchbook & ink nib
+      g.roundRect(5.5, 4, 11.5, 13, 1.8).fill(0xf7ead2).stroke({ width: 1.5, color: ink });
+      g.moveTo(8, 8).lineTo(14.5, 8).moveTo(8, 11.2).lineTo(13.2, 11.2).stroke({ width: 1.1, color: 0x7c5e44 });
+      g.moveTo(14.5, 14.5).lineTo(19.5, 5.5).stroke({ width: 2.1, color: 0xd9a441, cap: 'round' });
+      g.moveTo(14.5, 14.5).lineTo(19.5, 5.5).stroke({ width: 0.9, color: ink, cap: 'round' });
+    }),
+
+    emote_loaf: make(24, 20, (g) => {
+      // Warm scored sourdough bakery loaf
+      g.ellipse(12, 12.2, 7.8, 5.2).fill(0xd6964c).stroke({ width: 1.5, color: ink });
+      g.ellipse(11.5, 10.6, 5.8, 2.8).fill(0xe9b672);
+      g.moveTo(8.5, 9.5).lineTo(10.5, 12.2).moveTo(12, 9.2).lineTo(14, 12.2).stroke({ width: 1.25, color: 0x7a481d, cap: 'round' });
+    }),
+
+    emote_leaf: make(24, 20, (g) => {
+      // Botanical highland coffee leaf
+      g.moveTo(5.5, 14.5)
+        .quadraticCurveTo(8, 4.5, 18.5, 5.5)
+        .quadraticCurveTo(16.5, 15.5, 5.5, 14.5)
+        .closePath()
+        .fill(0x5d8d46)
+        .stroke({ width: 1.5, color: ink, join: 'round' });
+      g.moveTo(6.5, 14).quadraticCurveTo(12, 10, 16.5, 7).stroke({ width: 1.15, color: 0x2c4b21, cap: 'round' });
+    }),
+
+    emote_dots: make(24, 20, (g) => {
+      // Contemplation / conversation dots
+      g.circle(7, 10.5, 1.9).fill(ink);
+      g.circle(12, 10.5, 1.9).fill(ink);
+      g.circle(17, 10.5, 1.9).fill(ink);
+    }),
+
+    emote_smile: make(24, 20, (g) => {
+      // Warm friendly village chat smile
+      g.circle(12, 10.2, 6.8).fill(0xf4cf6b).stroke({ width: 1.45, color: ink });
+      g.circle(9.7, 9.0, 1.05).fill(ink);
+      g.circle(14.3, 9.0, 1.05).fill(ink);
+      g.moveTo(9.2, 12.0).quadraticCurveTo(12, 14.8, 14.8, 12.0).stroke({ width: 1.45, color: ink, cap: 'round' });
     }),
 
     // Scatter Bird — perched highland sparrow/robin

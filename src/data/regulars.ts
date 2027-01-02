@@ -7,6 +7,14 @@ import { CharacterAppearance } from './characterAppearance';
 import { ITEM_REGISTRY, ItemStack, isRoastedCoffeeItem } from './items';
 import type { FacingDir } from '../engine/simulation';
 import {
+  BARREL_AGED_VALUE_BONUS,
+  EXOTIC_MICROLOT_VALUE_BONUS,
+  GRADE_VALUE_MULTIPLIER,
+  PEAK_RESTED_VALUE_BONUS,
+  isRoastedPeakRested,
+  resolveCoffeeGrade,
+} from '../sim/freshness';
+import {
   ProcessingMethod,
   REGULAR_BASE_DELIVERY_COINS,
   REGULAR_FAVORITE_BONUS,
@@ -50,6 +58,23 @@ export interface RegularScheduleLeg {
   destinationLabel: string;
 }
 
+export type NpcSoloEmoteKind = 'coffee' | 'sketch' | 'loaf' | 'leaf' | 'dots';
+export type NpcEmoteKind = NpcSoloEmoteKind | 'chat_dots' | 'chat_smile';
+
+export interface RegularPatrolStop {
+  tx: number;
+  ty: number;
+  /** Logical POI orientation while paused at this stop. */
+  pauseFacing: FacingDir;
+}
+
+export interface RegularPatrolBlock {
+  /** Human-readable zone name for this time block. */
+  zoneLabel: string;
+  /** Ordered 2-4 walkable waypoints forming a clean corridor loop. Index 0 is the block hub. */
+  stops: readonly RegularPatrolStop[];
+}
+
 export interface RegularDefinition {
   id: RegularId;
   name: string;
@@ -71,6 +96,10 @@ export interface RegularDefinition {
   morningStop: { tx: number; ty: number; facing: FacingDir };
   /** Ordered daily travel legs (morning -> plaza, plaza -> home). */
   scheduleLegs: readonly RegularScheduleLeg[];
+  /** Schedule-scoped local waypoint loops [morning, midday, evening] along obstacle-free corridors. */
+  patrolBlocks: readonly [RegularPatrolBlock, RegularPatrolBlock, RegularPatrolBlock];
+  /** Signature solo pause emote icons shown occasionally while paused at POIs. */
+  soloEmotes: readonly [NpcSoloEmoteKind, NpcSoloEmoteKind];
   /** Cozy greeting lines by time of day & friendship tier. */
   greetings: {
     morning: string;
@@ -150,6 +179,35 @@ export const REGULARS_CATALOG: Readonly<Record<RegularId, RegularDefinition>> = 
         destinationLabel: 'Bramble Bakery',
       },
     ],
+    patrolBlocks: [
+      {
+        zoneLabel: 'Bramble Bakery',
+        stops: [
+          { tx: 17, ty: 6, pauseFacing: 'down' },
+          { tx: 17, ty: 7, pauseFacing: 'down' },
+          { tx: 15, ty: 7, pauseFacing: 'up' },
+          { tx: 19, ty: 7, pauseFacing: 'up' },
+        ],
+      },
+      {
+        zoneLabel: 'Market Square',
+        stops: [
+          { tx: 19, ty: 14, pauseFacing: 'down' },
+          { tx: 17, ty: 14, pauseFacing: 'up' },
+          { tx: 17, ty: 16, pauseFacing: 'right' },
+          { tx: 20, ty: 16, pauseFacing: 'down' },
+        ],
+      },
+      {
+        zoneLabel: 'Bramble Bakery',
+        stops: [
+          { tx: 17, ty: 6, pauseFacing: 'down' },
+          { tx: 17, ty: 7, pauseFacing: 'down' },
+          { tx: 19, ty: 7, pauseFacing: 'up' },
+        ],
+      },
+    ],
+    soloEmotes: ['loaf', 'coffee'],
     greetings: {
       morning:
         'Morning! The sourdough loaves just came out—nothing pairs better than a rich cup from your hills.',
@@ -222,6 +280,35 @@ export const REGULARS_CATALOG: Readonly<Record<RegularId, RegularDefinition>> = 
         destinationLabel: 'Sage Cottage',
       },
     ],
+    patrolBlocks: [
+      {
+        zoneLabel: 'Sage Cottage',
+        stops: [
+          { tx: 39, ty: 7, pauseFacing: 'down' },
+          { tx: 37, ty: 7, pauseFacing: 'up' },
+          { tx: 35, ty: 7, pauseFacing: 'left' },
+          { tx: 35, ty: 9, pauseFacing: 'down' },
+        ],
+      },
+      {
+        zoneLabel: 'Market Square',
+        stops: [
+          { tx: 20, ty: 19, pauseFacing: 'right' },
+          { tx: 20, ty: 17, pauseFacing: 'right' },
+          { tx: 20, ty: 20, pauseFacing: 'up' },
+          { tx: 22, ty: 20, pauseFacing: 'up' },
+        ],
+      },
+      {
+        zoneLabel: 'Sage Cottage',
+        stops: [
+          { tx: 39, ty: 7, pauseFacing: 'down' },
+          { tx: 37, ty: 7, pauseFacing: 'up' },
+          { tx: 35, ty: 7, pauseFacing: 'left' },
+        ],
+      },
+    ],
+    soloEmotes: ['leaf', 'coffee'],
     greetings: {
       morning:
         'Crisp air on the ridge today! I’m lacing up my boots and packing a thermos for the overlook trail.',
@@ -293,6 +380,35 @@ export const REGULARS_CATALOG: Readonly<Record<RegularId, RegularDefinition>> = 
         destinationLabel: 'Ochre Studio Cottage',
       },
     ],
+    patrolBlocks: [
+      {
+        zoneLabel: 'Ochre Studio Cottage',
+        stops: [
+          { tx: 41, ty: 15, pauseFacing: 'left' },
+          { tx: 41, ty: 17, pauseFacing: 'left' },
+          { tx: 38, ty: 17, pauseFacing: 'up' },
+          { tx: 36, ty: 17, pauseFacing: 'left' },
+        ],
+      },
+      {
+        zoneLabel: 'Market Square',
+        stops: [
+          { tx: 25, ty: 20, pauseFacing: 'left' },
+          { tx: 25, ty: 19, pauseFacing: 'left' },
+          { tx: 25, ty: 16, pauseFacing: 'left' },
+          { tx: 24, ty: 16, pauseFacing: 'down' },
+        ],
+      },
+      {
+        zoneLabel: 'Ochre Studio Cottage',
+        stops: [
+          { tx: 41, ty: 15, pauseFacing: 'left' },
+          { tx: 41, ty: 17, pauseFacing: 'left' },
+          { tx: 38, ty: 17, pauseFacing: 'up' },
+        ],
+      },
+    ],
+    soloEmotes: ['sketch', 'dots'],
     greetings: {
       morning:
         'The morning shadows on the terracotta roofs are gorgeous today—just sharpening my ink nibs.',
@@ -364,6 +480,35 @@ export const REGULARS_CATALOG: Readonly<Record<RegularId, RegularDefinition>> = 
         destinationLabel: 'Roaster’s Cottage',
       },
     ],
+    patrolBlocks: [
+      {
+        zoneLabel: 'Roaster’s Cottage',
+        stops: [
+          { tx: 41, ty: 23, pauseFacing: 'left' },
+          { tx: 38, ty: 23, pauseFacing: 'down' },
+          { tx: 36, ty: 23, pauseFacing: 'down' },
+          { tx: 36, ty: 25, pauseFacing: 'down' },
+        ],
+      },
+      {
+        zoneLabel: 'Market Square',
+        stops: [
+          { tx: 26, ty: 20, pauseFacing: 'down' },
+          { tx: 28, ty: 20, pauseFacing: 'down' },
+          { tx: 26, ty: 20, pauseFacing: 'left' },
+          { tx: 23, ty: 20, pauseFacing: 'up' },
+        ],
+      },
+      {
+        zoneLabel: 'Roaster’s Cottage',
+        stops: [
+          { tx: 41, ty: 23, pauseFacing: 'left' },
+          { tx: 38, ty: 23, pauseFacing: 'down' },
+          { tx: 36, ty: 23, pauseFacing: 'down' },
+        ],
+      },
+    ],
+    soloEmotes: ['coffee', 'dots'],
     greetings: {
       morning:
         'Listen closely for first crack, kid—that’s where the whole story of the harvest lives.',
@@ -433,6 +578,35 @@ export const REGULARS_CATALOG: Readonly<Record<RegularId, RegularDefinition>> = 
         destinationLabel: 'Supply Keeper’s Shop',
       },
     ],
+    patrolBlocks: [
+      {
+        zoneLabel: 'Supply Keeper’s Shop',
+        stops: [
+          { tx: 28, ty: 6, pauseFacing: 'down' },
+          { tx: 28, ty: 8, pauseFacing: 'left' },
+          { tx: 31, ty: 8, pauseFacing: 'up' },
+          { tx: 26, ty: 8, pauseFacing: 'up' },
+        ],
+      },
+      {
+        zoneLabel: 'Farm Supply Stall',
+        stops: [
+          { tx: 28, ty: 14, pauseFacing: 'down' },
+          { tx: 26, ty: 14, pauseFacing: 'down' },
+          { tx: 26, ty: 16, pauseFacing: 'left' },
+          { tx: 29, ty: 16, pauseFacing: 'up' },
+        ],
+      },
+      {
+        zoneLabel: 'Supply Keeper’s Shop',
+        stops: [
+          { tx: 28, ty: 6, pauseFacing: 'down' },
+          { tx: 28, ty: 8, pauseFacing: 'left' },
+          { tx: 31, ty: 8, pauseFacing: 'up' },
+        ],
+      },
+    ],
+    soloEmotes: ['leaf', 'dots'],
     greetings: {
       morning:
         'Counting seed packets before opening the stall! Drop by the green awning if you need Bourbon or gear.',
@@ -535,7 +709,10 @@ export function evaluateRegularCoffeeMatch(
     }
 
     case 'gideon': {
-      if (isSpecialty && (varietal === 'geisha' || varietal === 'arabica')) {
+      if (stack.barrelAged) {
+        isFavorite = true;
+        matchedReasons.push('Favorite: Barrel-Aged Reserve');
+      } else if (isSpecialty && (varietal === 'geisha' || varietal === 'arabica')) {
         isFavorite = true;
         matchedReasons.push(
           varietal === 'geisha' ? 'Favorite: ★ Specialty Geisha' : 'Favorite: ★ Specialty Arabica'
@@ -543,6 +720,10 @@ export function evaluateRegularCoffeeMatch(
       } else if (varietal === 'geisha') {
         isFavorite = true;
         matchedReasons.push('Favorite: Highland Geisha');
+      }
+      if (stack.processMethod === 'anaerobic') {
+        matchedProcessBonus = true;
+        matchedReasons.push(`${formatProcessingMethod('anaerobic')} Process Bonus`);
       }
       break;
     }
@@ -552,19 +733,47 @@ export function evaluateRegularCoffeeMatch(
         isFavorite = true;
         matchedReasons.push('Favorite: Medium Roast');
       }
+      if (stack.processMethod === 'honey') {
+        matchedProcessBonus = true;
+        matchedReasons.push(`${formatProcessingMethod('honey')} Process Bonus`);
+      }
       break;
     }
   }
 
+  const grade = resolveCoffeeGrade(stack.grade, stack.quality);
+  const peakRested = isRoastedPeakRested(stack.ageDays ?? 0, 'backpack', Boolean(stack.vacuumLocked));
+
   if (isSpecialty) {
     matchedReasons.push('★ Specialty Grade');
+  } else if (grade === 'fine') {
+    matchedReasons.push('Fine Grade (+15%)');
+  } else if (grade === 'stale') {
+    matchedReasons.push('Stale Roast (-35%)');
+  }
+
+  if (peakRested) {
+    matchedReasons.push('★ Peak Rested (+15%)');
+  }
+  if (stack.barrelAged) {
+    matchedReasons.push('Barrel-Aged (+30%)');
+  }
+  if (stack.exoticMicroLot) {
+    matchedReasons.push('Exotic Micro-Lot (+35%)');
   }
 
   const basePrice = Math.max(REGULAR_BASE_DELIVERY_COINS, itemDef.sellValue);
   let mult = 1.0;
   if (isFavorite) mult *= REGULAR_FAVORITE_BONUS;
   if (matchedProcessBonus) mult *= REGULAR_PROCESS_BONUS;
-  if (isSpecialty) mult *= REGULAR_SPECIALTY_BONUS;
+  if (isSpecialty) {
+    mult *= REGULAR_SPECIALTY_BONUS;
+  } else {
+    mult *= GRADE_VALUE_MULTIPLIER[grade];
+  }
+  if (peakRested) mult *= PEAK_RESTED_VALUE_BONUS;
+  if (stack.barrelAged) mult *= BARREL_AGED_VALUE_BONUS;
+  if (stack.exoticMicroLot) mult *= EXOTIC_MICROLOT_VALUE_BONUS;
 
   const payoutCoins = Math.round(basePrice * mult);
 

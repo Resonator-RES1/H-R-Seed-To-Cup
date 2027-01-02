@@ -40,8 +40,10 @@ export const MIN_ZOOM = 0.85;
 export const MAX_ZOOM = 2.0;
 
 export const MAX_ENERGY = 120;
-export const MAX_WATER = 100;
+export const MAX_WATER = 80;
+export const COPPER_ROSE_MAX_WATER = 160;
 export const COPPER_MAX_WATER = 200;
+export const BRASS_HIGHLAND_MAX_WATER = 240;
 export const STARTING_COINS = 280;
 export const STARTING_ARABICA_SEEDS = 12;
 export const STARTING_BOURBON_SEEDS = 4;
@@ -79,7 +81,8 @@ export const REPUTATION_GAIN_SPECIALTY = 2;
 export const HOTBAR_SLOTS = 10;
 export const BACKPACK_BASE_CAPACITY = 10;
 export const BACKPACK_LARGE_CAPACITY = 20;
-export const CHEST_CAPACITY = 16;
+export const CHEST_CAPACITY = 18;
+export const SUPPLY_TRUNK_CAPACITY = 36;
 
 export const BREW_ENERGY_RESTORE = 45;
 export const CAFFEINATED_DURATION_MINUTES = 120; // 2 in-game hours
@@ -97,10 +100,17 @@ export type UpgradeKey = keyof typeof UPGRADE_COSTS;
 export type RoastProfile = 'light' | 'medium' | 'dark';
 export type RoastQuality = 'standard' | 'specialty';
 export type VarietalId = 'arabica' | 'bourbon' | 'geisha';
-export type ProcessingMethod = 'natural' | 'washed' | 'honey';
+export type ProcessingMethod = 'natural' | 'washed' | 'honey' | 'anaerobic';
 export type WeatherType = 'sunny' | 'misty' | 'rainy';
 
-export type WorldMapId = 'hillside_farm' | 'highland_town';
+export type WorldMapId =
+  | 'hillside_farm'
+  | 'highland_town'
+  | 'processing_terrace'
+  | 'cabin_interior'
+  | 'wet_mill_interior'
+  | 'glasshouse_interior'
+  | 'roastery_interior';
 export type RegularId = 'maren' | 'rowan' | 'sora' | 'gideon' | 'tamsin';
 
 export interface RegularProgressState {
@@ -118,6 +128,7 @@ export const REGULAR_DELIVERY_REPUTATION = 1;
 export function formatProcessingMethod(method: ProcessingMethod): string {
   if (method === 'natural') return 'Natural';
   if (method === 'washed') return 'Washed';
+  if (method === 'anaerobic') return 'Anaerobic';
   return 'Honey';
 }
 
@@ -265,6 +276,8 @@ export interface FarmUpgrades {
   profilePresetsController: boolean;
 }
 
+export type DryingInputKind = 'cherries' | 'pulped' | 'washed' | 'fermented';
+
 export interface DryingRackState {
   status: 'empty' | 'drying' | 'ready';
   batchKg: number;
@@ -273,6 +286,17 @@ export interface DryingRackState {
   totalDays: number;
   evenlyDried: boolean;
   rakedToday: boolean;
+  /** Phase 8A-2: coffee process carried through drying (default 'natural'). */
+  processMethod?: ProcessingMethod;
+  /** Phase 8A-2: input stage loaded onto bed (cherries -> Green Beans; pulped/washed/fermented -> Dried Parchment). */
+  inputKind?: DryingInputKind;
+  /** Phase 8A-2: incoming lot grade preserved onto cured output. */
+  sourceGrade?: 'specialty' | 'fine' | 'standard' | 'stale';
+  /** Phase 8A-2: Exotic Micro-Lot / Over-Fermented tags propagated from Anaerobic tank. */
+  exoticMicroLot?: boolean;
+  overFermented?: boolean;
+  /** Phase 8A-2: Highest rake tier used on this batch (1 = +8%, 2 = +12% & -15% cure time). */
+  rakeTierUsed?: 0 | 1 | 2;
 }
 
 export function createEmptyDryingRack(): DryingRackState {
@@ -284,6 +308,12 @@ export function createEmptyDryingRack(): DryingRackState {
     totalDays: DRYING_DAYS_REQUIRED,
     evenlyDried: false,
     rakedToday: false,
+    processMethod: 'natural',
+    inputKind: 'cherries',
+    sourceGrade: 'standard',
+    exoticMicroLot: false,
+    overFermented: false,
+    rakeTierUsed: 0,
   };
 }
 
@@ -420,7 +450,11 @@ export type TerrainType =
   | 'waterfall'
   | 'bridge'
   | 'terrace_wall'
-  | 'terrace_stairs';
+  | 'terrace_stairs'
+  | 'interior_wood'
+  | 'interior_flagstone'
+  | 'interior_glasshouse_stone'
+  | 'interior_wall';
 
 export type SoilState = 'none' | 'dry' | 'wet';
 
@@ -453,7 +487,30 @@ export type PropType =
   | 'spyglass'
   | 'pine_tree'
   | 'canopy_tree'
-  | 'bush';
+  | 'bush'
+  | 'wet_mill_barn'
+  | 'glasshouse_ext'
+  | 'roastery_shed'
+  | 'blueprint_pad'
+  | 'construction_frame'
+  | 'carpenter_sign'
+  | 'cabin_bed'
+  | 'journal_desk'
+  | 'hearth_fireplace'
+  | 'pantry_shelf'
+  | 'welcome_mat'
+  | 'water_channel'
+  | 'water_basin'
+  | 'station_pad_depulper'
+  | 'station_pad_fermenter'
+  | 'station_pad_huller'
+  | 'station_pad_storage'
+  | 'stone_water_trough'
+  | 'roastery_hearth'
+  | 'station_pad_roaster'
+  | 'station_pad_cupping'
+  | 'station_pad_casks'
+  | 'ribbon_wall';
 
 export interface TileData {
   tx: number;
@@ -470,6 +527,12 @@ export interface TileData {
   propAnchor?: boolean;
   /** True if tile can be tilled into farmland */
   plantable: boolean;
+  /** Phase 8A-2: Season key (e.g. "1:spring") when pruned with T2 Orchard Shears (+1 bonus cherry yield). */
+  prunedSeason?: string;
+  /** Phase 8A-2: True if a bonus +1 cherry yield is primed on next harvest. */
+  pruneBonusActive?: boolean;
+  /** Phase 8A-2: Season key when a propagation cutting was taken with T3 Grafting Shears. */
+  cuttingTakenSeason?: string;
 }
 
 export type ToolId =

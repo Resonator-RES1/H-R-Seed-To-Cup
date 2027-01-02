@@ -1,4 +1,12 @@
 import {
+  CoffeeGrade,
+  FreshnessCategory,
+  SensoryProfile,
+  gradeToLegacyQuality,
+  isCoffeeGrade,
+  resolveCoffeeGrade,
+} from '../sim/freshness';
+import {
   FarmUpgrades,
   ProcessingMethod,
   RoastProfile,
@@ -21,6 +29,18 @@ export type ItemId =
   | 'arabica_cherries'
   | 'bourbon_cherries'
   | 'geisha_cherries'
+  | 'pulped_arabica'
+  | 'pulped_bourbon'
+  | 'pulped_geisha'
+  | 'washed_arabica'
+  | 'washed_bourbon'
+  | 'washed_geisha'
+  | 'fermented_arabica'
+  | 'fermented_bourbon'
+  | 'fermented_geisha'
+  | 'parchment_arabica'
+  | 'parchment_bourbon'
+  | 'parchment_geisha'
   | 'green_beans'
   | 'bourbon_green_beans'
   | 'geisha_green_beans'
@@ -37,16 +57,25 @@ export type ItemId =
   | 'wood'
   | 'stone'
   | 'fiber'
+  | 'highland_ore'
   | 'arabica_seeds'
   | 'bourbon_seeds'
   | 'geisha_seeds'
+  | 'cutting_arabica'
+  | 'cutting_bourbon'
+  | 'cutting_geisha'
   | 'storage_chest'
   | 'extra_drying_rack'
-  | 'stone_path';
+  | 'stone_path'
+  | 'highland_inga_sapling';
 
 export type ItemCategory = 'tool' | 'coffee' | 'material' | 'seed' | 'placeable';
 export type ItemUnit = 'kg' | 'count';
-export type PlacedObjectKind = 'storage_chest' | 'extra_drying_rack' | 'stone_path';
+export type PlacedObjectKind =
+  | 'storage_chest'
+  | 'extra_drying_rack'
+  | 'stone_path'
+  | 'highland_inga';
 
 export interface PlaceableSpec {
   kind: PlacedObjectKind;
@@ -75,20 +104,34 @@ export interface ItemDefinition {
   placeable?: PlaceableSpec;
 }
 
-export interface ItemStackMeta {
-  quality?: RoastQuality;
-  evenlyDried?: boolean;
-  processMethod?: ProcessingMethod;
-  blendId?: string;
+export interface BlendComponentSpec {
+  varietal: VarietalId;
+  process: ProcessingMethod;
+  ratio: number;
 }
 
-export interface ItemStack {
-  itemId: ItemId;
-  qty: number;
+export interface ItemStackMeta {
   quality?: RoastQuality;
+  grade?: CoffeeGrade;
+  ageDays?: number;
+  caskDays?: number;
   evenlyDried?: boolean;
   processMethod?: ProcessingMethod;
+  barrelAged?: boolean;
+  exoticMicroLot?: boolean;
+  overFermented?: boolean;
+  hermeticSealed?: boolean;
+  vacuumLocked?: boolean;
   blendId?: string;
+  customBlendName?: string;
+  sensory?: SensoryProfile;
+  tastingNotes?: string[];
+  blendComponents?: BlendComponentSpec[];
+}
+
+export interface ItemStack extends ItemStackMeta {
+  itemId: ItemId;
+  qty: number;
 }
 
 export type InventorySlot = ItemStack | null;
@@ -562,6 +605,250 @@ export const ITEM_REGISTRY: Record<ItemId, ItemDefinition> = {
       layer: 'terrain',
     },
   },
+  highland_inga_sapling: {
+    id: 'highland_inga_sapling',
+    itemNo: '25',
+    name: 'Highland Inga Sapling',
+    shortName: 'Inga Sapling',
+    subtitle: 'Agroforestry · 4d to Mature 3×3 Shade',
+    category: 'placeable',
+    unit: 'count',
+    maxStack: 20,
+    description:
+      'Nitrogen-fixing highland shade tree. Matures over 4 days to cast a 3×3 dappled shade canopy over surrounding coffee rows.',
+    usageHint: 'Equip and plant on open exterior farm or terrace soil away from building pads.',
+    sellValue: 40,
+    placeable: {
+      kind: 'highland_inga',
+      width: 1,
+      height: 1,
+      walkable: false,
+      layer: 'entity',
+    },
+  },
+  highland_ore: {
+    id: 'highland_ore',
+    itemNo: '26',
+    name: 'Highland Ore',
+    shortName: 'Ore',
+    subtitle: 'Forging Material',
+    category: 'material',
+    unit: 'count',
+    maxStack: 99,
+    description: 'Copper- and iron-rich mineral ore chipped from highland boulders or stocked by Rowan.',
+    usageHint: 'Used at Rowan’s Farm Supply to forge T2 & T3 hand tools, Wet Mill machines, and Drum Roasters.',
+    sellValue: 22,
+  },
+  pulped_arabica: {
+    id: 'pulped_arabica',
+    itemNo: '27a',
+    name: 'Pulped Arabica Beans',
+    shortName: 'Pulped Arabica',
+    subtitle: 'Sticky Mucilage · Honey / Washed',
+    category: 'coffee',
+    unit: 'kg',
+    maxStack: 99,
+    description: 'Depulped Arabica beans coated in sweet sticky mucilage.',
+    usageHint: 'Dry on a Drying Bed for Honey Process (2-3d), or load into a Wash Tank for Washed Process.',
+    sellValue: 20,
+    varietal: 'arabica',
+  },
+  pulped_bourbon: {
+    id: 'pulped_bourbon',
+    itemNo: '27b',
+    name: 'Pulped Bourbon Beans',
+    shortName: 'Pulped Bourbon',
+    subtitle: 'Sticky Mucilage · Honey / Washed',
+    category: 'coffee',
+    unit: 'kg',
+    maxStack: 99,
+    description: 'Golden depulped Yellow Bourbon beans glistening with honeyed mucilage.',
+    usageHint: 'Dry on a Drying Bed for Honey Process, or wash in the Wash Tank for Washed clarity.',
+    sellValue: 30,
+    varietal: 'bourbon',
+  },
+  pulped_geisha: {
+    id: 'pulped_geisha',
+    itemNo: '27c',
+    name: 'Pulped Geisha Beans',
+    shortName: 'Pulped Geisha',
+    subtitle: 'Sticky Mucilage · Honey / Washed',
+    category: 'coffee',
+    unit: 'kg',
+    maxStack: 99,
+    description: 'Aromatic depulped Highland Geisha beans ready for Honey drying or Washed fermentation.',
+    usageHint: 'Dry directly for Honey Process or ferment in the Wash Tank for floral Washed Geisha.',
+    sellValue: 44,
+    varietal: 'geisha',
+  },
+  washed_arabica: {
+    id: 'washed_arabica',
+    itemNo: '28a',
+    name: 'Washed Arabica Parchment',
+    shortName: 'Washed Arabica',
+    subtitle: 'Clean Wet Parchment',
+    category: 'coffee',
+    unit: 'kg',
+    maxStack: 99,
+    description: 'Freshly fermented and rinsed Arabica parchment ready for crisp 2-day sun drying.',
+    usageHint: 'Load onto a Drying Bed (2d) to finish curing into Dried Parchment.',
+    sellValue: 22,
+    varietal: 'arabica',
+  },
+  washed_bourbon: {
+    id: 'washed_bourbon',
+    itemNo: '28b',
+    name: 'Washed Bourbon Parchment',
+    shortName: 'Washed Bourbon',
+    subtitle: 'Clean Wet Parchment',
+    category: 'coffee',
+    unit: 'kg',
+    maxStack: 99,
+    description: 'Cleanly fermented Yellow Bourbon parchment gleaming after a cold highland rinse.',
+    usageHint: 'Dry on a Drying Bed (2d) before hulling into Washed Green Beans.',
+    sellValue: 34,
+    varietal: 'bourbon',
+  },
+  washed_geisha: {
+    id: 'washed_geisha',
+    itemNo: '28c',
+    name: 'Washed Geisha Parchment',
+    shortName: 'Washed Geisha',
+    subtitle: 'Clean Wet Parchment',
+    category: 'coffee',
+    unit: 'kg',
+    maxStack: 99,
+    description: 'Delicate rinsed Highland Geisha parchment prized for jasmine-tea clarity.',
+    usageHint: 'Dry on a Drying Bed (2d), then hull into Washed Geisha Green Beans.',
+    sellValue: 48,
+    varietal: 'geisha',
+  },
+  fermented_arabica: {
+    id: 'fermented_arabica',
+    itemNo: '29a',
+    name: 'Anaerobic Arabica Lot',
+    shortName: 'Anaer. Arabica',
+    subtitle: 'Sealed-Tank Fermented',
+    category: 'coffee',
+    unit: 'kg',
+    maxStack: 99,
+    description: 'Oxygen-free fermented Arabica cherries bursting with winey spiced aromatics.',
+    usageHint: 'Dry on a Drying Bed (2d), then hull into Anaerobic Green Beans.',
+    sellValue: 26,
+    varietal: 'arabica',
+  },
+  fermented_bourbon: {
+    id: 'fermented_bourbon',
+    itemNo: '29b',
+    name: 'Anaerobic Bourbon Lot',
+    shortName: 'Anaer. Bourbon',
+    subtitle: 'Sealed-Tank Fermented',
+    category: 'coffee',
+    unit: 'kg',
+    maxStack: 99,
+    description: 'Rich pressurized Yellow Bourbon lot infused with tropical fruit esters.',
+    usageHint: 'Dry on a Drying Bed (2d), then hull into Anaerobic Bourbon Green Beans.',
+    sellValue: 40,
+    varietal: 'bourbon',
+  },
+  fermented_geisha: {
+    id: 'fermented_geisha',
+    itemNo: '29c',
+    name: 'Anaerobic Geisha Lot',
+    shortName: 'Anaer. Geisha',
+    subtitle: 'Sealed-Tank Fermented',
+    category: 'coffee',
+    unit: 'kg',
+    maxStack: 99,
+    description: 'Rare sealed-tank Highland Geisha lot radiating exotic tropical perfume.',
+    usageHint: 'Dry on a Drying Bed (2d), then hull into Anaerobic Geisha Green Beans.',
+    sellValue: 58,
+    varietal: 'geisha',
+  },
+  parchment_arabica: {
+    id: 'parchment_arabica',
+    itemNo: '30a',
+    name: 'Dried Arabica Parchment',
+    shortName: 'Arabica Parch.',
+    subtitle: 'Ready for Parchment Huller',
+    category: 'coffee',
+    unit: 'kg',
+    maxStack: 99,
+    description: 'Crisp sun-dried parchment shells protecting cured Arabica green seeds inside.',
+    usageHint: 'Run through the Wet Mill Parchment Huller to release finished Green Beans.',
+    sellValue: 23,
+    varietal: 'arabica',
+  },
+  parchment_bourbon: {
+    id: 'parchment_bourbon',
+    itemNo: '30b',
+    name: 'Dried Bourbon Parchment',
+    shortName: 'Bourbon Parch.',
+    subtitle: 'Ready for Parchment Huller',
+    category: 'coffee',
+    unit: 'kg',
+    maxStack: 99,
+    description: 'Golden sun-dried Yellow Bourbon parchment ready for gentle hulling.',
+    usageHint: 'Run through the Wet Mill Parchment Huller to release Bourbon Green Beans.',
+    sellValue: 36,
+    varietal: 'bourbon',
+  },
+  parchment_geisha: {
+    id: 'parchment_geisha',
+    itemNo: '30c',
+    name: 'Dried Geisha Parchment',
+    shortName: 'Geisha Parch.',
+    subtitle: 'Ready for Parchment Huller',
+    category: 'coffee',
+    unit: 'kg',
+    maxStack: 99,
+    description: 'Silky dried Highland Geisha parchment ready for the Brass Huller Mill.',
+    usageHint: 'Run through the Wet Mill Parchment Huller to release Geisha Green Beans.',
+    sellValue: 52,
+    varietal: 'geisha',
+  },
+  cutting_arabica: {
+    id: 'cutting_arabica',
+    itemNo: '31a',
+    name: 'Arabica Cutting',
+    shortName: 'Arabica Cut.',
+    subtitle: 'Propagation · Plants at Stage 1',
+    category: 'seed',
+    unit: 'count',
+    maxStack: 20,
+    description: 'Rooted grafting cutting snipped from a mature Arabica bush with T3 Grafting Shears.',
+    usageHint: 'Plant on tilled soil to start immediately as a Stage 1 sapling.',
+    sellValue: 18,
+    varietal: 'arabica',
+  },
+  cutting_bourbon: {
+    id: 'cutting_bourbon',
+    itemNo: '31b',
+    name: 'Bourbon Cutting',
+    shortName: 'Bourbon Cut.',
+    subtitle: 'Propagation · Plants at Stage 1',
+    category: 'seed',
+    unit: 'count',
+    maxStack: 20,
+    description: 'Healthy Yellow Bourbon propagation cutting ready to establish quickly.',
+    usageHint: 'Plant on tilled soil to start immediately as a Stage 1 sapling.',
+    sellValue: 28,
+    varietal: 'bourbon',
+  },
+  cutting_geisha: {
+    id: 'cutting_geisha',
+    itemNo: '31c',
+    name: 'Geisha Cutting',
+    shortName: 'Geisha Cut.',
+    subtitle: 'Propagation · Plants at Stage 1',
+    category: 'seed',
+    unit: 'count',
+    maxStack: 20,
+    description: 'Prized Highland Geisha propagation cutting taken from an established mother bush.',
+    usageHint: 'Plant on tilled soil to start immediately as a Stage 1 sapling.',
+    sellValue: 45,
+    varietal: 'geisha',
+  },
 };
 
 export const CRAFTING_RECIPES: readonly CraftingRecipe[] = [
@@ -612,7 +899,7 @@ export function isRoastedCoffeeItem(itemId: ItemId | null | undefined): boolean 
 }
 
 export function isValidProcessingMethod(val: unknown): val is ProcessingMethod {
-  return val === 'natural' || val === 'washed' || val === 'honey';
+  return val === 'natural' || val === 'washed' || val === 'honey' || val === 'anaerobic';
 }
 
 export function isItemId(val: unknown): val is ItemId {
@@ -632,8 +919,44 @@ export function isSeedItem(itemId: ItemId | null | undefined): boolean {
   return Boolean(itemId && ITEM_REGISTRY[itemId]?.category === 'seed');
 }
 
+export function isCuttingItem(itemId: ItemId | null | undefined): boolean {
+  return itemId === 'cutting_arabica' || itemId === 'cutting_bourbon' || itemId === 'cutting_geisha';
+}
+
+export function isCherryItem(itemId: ItemId | null | undefined): boolean {
+  return itemId === 'arabica_cherries' || itemId === 'bourbon_cherries' || itemId === 'geisha_cherries';
+}
+
+export function isPulpedItem(itemId: ItemId | null | undefined): boolean {
+  return itemId === 'pulped_arabica' || itemId === 'pulped_bourbon' || itemId === 'pulped_geisha';
+}
+
+export function isWashedItem(itemId: ItemId | null | undefined): boolean {
+  return itemId === 'washed_arabica' || itemId === 'washed_bourbon' || itemId === 'washed_geisha';
+}
+
+export function isFermentedItem(itemId: ItemId | null | undefined): boolean {
+  return itemId === 'fermented_arabica' || itemId === 'fermented_bourbon' || itemId === 'fermented_geisha';
+}
+
+export function isParchmentItem(itemId: ItemId | null | undefined): boolean {
+  return itemId === 'parchment_arabica' || itemId === 'parchment_bourbon' || itemId === 'parchment_geisha';
+}
+
+export function isGreenBeanItem(itemId: ItemId | null | undefined): boolean {
+  return itemId === 'green_beans' || itemId === 'bourbon_green_beans' || itemId === 'geisha_green_beans';
+}
+
+export function getFreshnessCategoryForItem(itemId: ItemId | null | undefined): FreshnessCategory {
+  if (!itemId) return 'none';
+  if (isCherryItem(itemId)) return 'cherry';
+  if (isGreenBeanItem(itemId)) return 'green';
+  if (isRoastedCoffeeItem(itemId)) return 'roasted';
+  return 'none';
+}
+
 export function getVarietalForSeedItem(itemId: ItemId | null | undefined): VarietalId | null {
-  if (!itemId || !isSeedItem(itemId)) return null;
+  if (!itemId || !isSeedItem(itemId) || isCuttingItem(itemId)) return null;
   return ITEM_REGISTRY[itemId]?.varietal ?? null;
 }
 
@@ -647,6 +970,30 @@ export function getCherryItemId(varietal: VarietalId): ItemId {
   return 'arabica_cherries';
 }
 
+export function getPulpedItemId(varietal: VarietalId): ItemId {
+  if (varietal === 'bourbon') return 'pulped_bourbon';
+  if (varietal === 'geisha') return 'pulped_geisha';
+  return 'pulped_arabica';
+}
+
+export function getWashedItemId(varietal: VarietalId): ItemId {
+  if (varietal === 'bourbon') return 'washed_bourbon';
+  if (varietal === 'geisha') return 'washed_geisha';
+  return 'washed_arabica';
+}
+
+export function getFermentedItemId(varietal: VarietalId): ItemId {
+  if (varietal === 'bourbon') return 'fermented_bourbon';
+  if (varietal === 'geisha') return 'fermented_geisha';
+  return 'fermented_arabica';
+}
+
+export function getParchmentItemId(varietal: VarietalId): ItemId {
+  if (varietal === 'bourbon') return 'parchment_bourbon';
+  if (varietal === 'geisha') return 'parchment_geisha';
+  return 'parchment_arabica';
+}
+
 export function getGreenBeansItemId(varietal: VarietalId): ItemId {
   if (varietal === 'bourbon') return 'bourbon_green_beans';
   if (varietal === 'geisha') return 'geisha_green_beans';
@@ -657,6 +1004,19 @@ export function getSeedItemId(varietal: VarietalId): ItemId {
   if (varietal === 'bourbon') return 'bourbon_seeds';
   if (varietal === 'geisha') return 'geisha_seeds';
   return 'arabica_seeds';
+}
+
+export function getCuttingItemId(varietal: VarietalId): ItemId {
+  if (varietal === 'bourbon') return 'cutting_bourbon';
+  if (varietal === 'geisha') return 'cutting_geisha';
+  return 'cutting_arabica';
+}
+
+export function getVarietalForCuttingItem(itemId: ItemId | null | undefined): VarietalId | null {
+  if (itemId === 'cutting_arabica') return 'arabica';
+  if (itemId === 'cutting_bourbon') return 'bourbon';
+  if (itemId === 'cutting_geisha') return 'geisha';
+  return null;
 }
 
 export function getRoastedItemId(varietal: VarietalId, profile: RoastProfile): ItemId {
@@ -684,20 +1044,65 @@ function normQuality(q?: RoastQuality): RoastQuality {
   return q === 'specialty' ? 'specialty' : 'standard';
 }
 
+function normGrade(meta?: ItemStackMeta): CoffeeGrade {
+  return resolveCoffeeGrade(meta?.grade, meta?.quality);
+}
+
+export function extractStackMeta(slot: ItemStack): ItemStackMeta {
+  return {
+    quality: slot.quality,
+    grade: slot.grade,
+    ageDays: slot.ageDays,
+    caskDays: slot.caskDays,
+    evenlyDried: slot.evenlyDried,
+    processMethod: slot.processMethod,
+    barrelAged: slot.barrelAged,
+    exoticMicroLot: slot.exoticMicroLot,
+    overFermented: slot.overFermented,
+    hermeticSealed: slot.hermeticSealed,
+    vacuumLocked: slot.vacuumLocked,
+    blendId: slot.blendId,
+    customBlendName: slot.customBlendName,
+    sensory: slot.sensory ? { ...slot.sensory } : undefined,
+    tastingNotes: slot.tastingNotes ? [...slot.tastingNotes] : undefined,
+    blendComponents: slot.blendComponents ? slot.blendComponents.map((c) => ({ ...c })) : undefined,
+  };
+}
+
+/**
+ * Smart-Merge compatibility check (Confirmed Phase 8A-2 Decision):
+ * Coffee stacks merge when they share itemId, grade, processMethod, evenlyDried,
+ * special tags (barrelAged / exoticMicroLot / overFermented), and custom blend identity.
+ * `ageDays` blends via weighted average upon merge!
+ */
 function sameStackMeta(a: ItemStackMeta | ItemStack, b?: ItemStackMeta): boolean {
-  const qa = normQuality(a.quality);
-  const qb = normQuality(b?.quality);
+  const ga = normGrade(a);
+  const gb = normGrade(b);
   const ea = Boolean(a.evenlyDried);
   const eb = Boolean(b?.evenlyDried);
   const pa = a.processMethod ?? '';
   const pb = b?.processMethod ?? '';
   const ba = a.blendId ?? '';
   const bb = b?.blendId ?? '';
-  return qa === qb && ea === eb && pa === pb && ba === bb;
+  const na = a.customBlendName ?? '';
+  const nb = b?.customBlendName ?? '';
+  return (
+    ga === gb &&
+    ea === eb &&
+    pa === pb &&
+    ba === bb &&
+    na === nb &&
+    Boolean(a.barrelAged) === Boolean(b?.barrelAged) &&
+    Boolean(a.exoticMicroLot) === Boolean(b?.exoticMicroLot) &&
+    Boolean(a.overFermented) === Boolean(b?.overFermented)
+  );
 }
 
 function matchesMetaFilter(slot: ItemStack, filter?: ItemStackMeta): boolean {
   if (!filter) return true;
+  if (filter.grade !== undefined && normGrade(slot) !== filter.grade) {
+    return false;
+  }
   if (filter.quality !== undefined && normQuality(slot.quality) !== normQuality(filter.quality)) {
     return false;
   }
@@ -705,6 +1110,12 @@ function matchesMetaFilter(slot: ItemStack, filter?: ItemStackMeta): boolean {
     return false;
   }
   if (filter.processMethod !== undefined && slot.processMethod !== filter.processMethod) {
+    return false;
+  }
+  if (filter.barrelAged !== undefined && Boolean(slot.barrelAged) !== Boolean(filter.barrelAged)) {
+    return false;
+  }
+  if (filter.exoticMicroLot !== undefined && Boolean(slot.exoticMicroLot) !== Boolean(filter.exoticMicroLot)) {
     return false;
   }
   if (filter.blendId !== undefined && slot.blendId !== filter.blendId) {
@@ -715,15 +1126,57 @@ function matchesMetaFilter(slot: ItemStack, filter?: ItemStackMeta): boolean {
 
 function buildStack(itemId: ItemId, qty: number, meta?: ItemStackMeta): ItemStack {
   const stack: ItemStack = { itemId, qty };
-  if (meta?.quality === 'specialty') stack.quality = 'specialty';
+  const resolvedGrade = meta?.grade && isCoffeeGrade(meta.grade)
+    ? meta.grade
+    : meta?.quality === 'specialty'
+      ? 'specialty'
+      : undefined;
+  if (resolvedGrade) {
+    stack.grade = resolvedGrade;
+    if (gradeToLegacyQuality(resolvedGrade) === 'specialty') {
+      stack.quality = 'specialty';
+    }
+  } else if (meta?.quality === 'specialty') {
+    stack.quality = 'specialty';
+    stack.grade = 'specialty';
+  }
+  if (typeof meta?.ageDays === 'number' && Number.isFinite(meta.ageDays) && meta.ageDays > 0) {
+    stack.ageDays = Math.floor(meta.ageDays);
+  }
+  if (typeof meta?.caskDays === 'number' && Number.isFinite(meta.caskDays) && meta.caskDays > 0) {
+    stack.caskDays = Math.floor(meta.caskDays);
+  }
   if (meta?.evenlyDried) stack.evenlyDried = true;
   if (meta?.processMethod && isValidProcessingMethod(meta.processMethod)) {
     stack.processMethod = meta.processMethod;
   }
+  if (meta?.barrelAged) stack.barrelAged = true;
+  if (meta?.exoticMicroLot) stack.exoticMicroLot = true;
+  if (meta?.overFermented) stack.overFermented = true;
+  if (meta?.hermeticSealed) stack.hermeticSealed = true;
+  if (meta?.vacuumLocked) stack.vacuumLocked = true;
   if (meta?.blendId && meta.blendId.trim().length > 0) {
     stack.blendId = meta.blendId.trim();
   }
+  if (meta?.customBlendName && meta.customBlendName.trim().length > 0) {
+    stack.customBlendName = meta.customBlendName.trim();
+  }
+  if (meta?.sensory) {
+    stack.sensory = { ...meta.sensory };
+  }
+  if (meta?.tastingNotes && meta.tastingNotes.length > 0) {
+    stack.tastingNotes = [...meta.tastingNotes];
+  }
+  if (meta?.blendComponents && meta.blendComponents.length > 0) {
+    stack.blendComponents = meta.blendComponents.map((c) => ({ ...c }));
+  }
   return stack;
+}
+
+function blendWeightedAge(curQty: number, curAge: number, addQty: number, addAge: number): number {
+  const total = curQty + addQty;
+  if (total <= 0) return 0;
+  return Math.round((curQty * curAge + addQty * addAge) / total);
 }
 
 export function createEmptySlots(capacity: number): InventorySlot[] {
@@ -797,12 +1250,15 @@ export function addItemToSlots(
   const next = slots.map((s) => (s ? { ...s } : null));
   let remaining = qty;
 
-  // Fill existing matching stacks first (exact same itemId + quality + evenlyDried)
+  // Fill existing matching stacks first (Smart-Merge with weighted-average ageDays)
   for (let i = 0; i < next.length && remaining > 0; i++) {
     const cur = next[i];
     if (cur && cur.itemId === itemId && sameStackMeta(cur, meta) && cur.qty < maxStack) {
       const take = Math.min(remaining, maxStack - cur.qty);
+      const nextAge = blendWeightedAge(cur.qty, cur.ageDays ?? 0, take, meta?.ageDays ?? 0);
       cur.qty += take;
+      if (nextAge > 0) cur.ageDays = nextAge;
+      else delete cur.ageDays;
       remaining -= take;
     }
   }
@@ -900,42 +1356,80 @@ export function sortItemSlots(
   const groups = new Map<string, GroupEntry>();
   for (const slot of sortableSlice) {
     if (slot && slot.qty > 0) {
-      const q = normQuality(slot.quality);
+      const g = normGrade(slot);
       const ed = Boolean(slot.evenlyDried);
       const pm = slot.processMethod ?? '';
       const bi = slot.blendId ?? '';
-      const key = `${slot.itemId}|${q}|${ed ? '1' : '0'}|${pm}|${bi}`;
+      const bn = slot.customBlendName ?? '';
+      const tags = `${slot.barrelAged ? 'B' : ''}${slot.exoticMicroLot ? 'E' : ''}${slot.overFermented ? 'O' : ''}`;
+      const key = `${slot.itemId}|${g}|${ed ? '1' : '0'}|${pm}|${bi}|${bn}|${tags}`;
       const existing = groups.get(key);
       if (existing) {
+        const nextAge = blendWeightedAge(
+          existing.qty,
+          existing.meta.ageDays ?? 0,
+          slot.qty,
+          slot.ageDays ?? 0
+        );
         existing.qty += slot.qty;
+        existing.meta.ageDays = nextAge > 0 ? nextAge : undefined;
       } else {
         groups.set(key, {
           itemId: slot.itemId,
-          meta: {
-            quality: q === 'specialty' ? 'specialty' : undefined,
-            evenlyDried: ed ? true : undefined,
-            processMethod: slot.processMethod,
-            blendId: slot.blendId,
-          },
+          meta: extractStackMeta(slot),
           qty: slot.qty,
         });
       }
     }
   }
 
+  const VARIETAL_ORDER: Record<string, number> = {
+    arabica: 0,
+    bourbon: 1,
+    geisha: 2,
+  };
+  const PROCESS_ORDER: Record<string, number> = {
+    natural: 0,
+    honey: 1,
+    washed: 2,
+    anaerobic: 3,
+  };
+  const GRADE_ORDER: Record<string, number> = {
+    specialty: 0,
+    fine: 1,
+    standard: 2,
+    stale: 3,
+  };
+
   const sortedEntries = Array.from(groups.values()).sort((a, b) => {
     const da = ITEM_REGISTRY[a.itemId];
     const db = ITEM_REGISTRY[b.itemId];
+    // 1. Category
     const catDiff = CATEGORY_SORT_ORDER[da.category] - CATEGORY_SORT_ORDER[db.category];
     if (catDiff !== 0) return catDiff;
+    // 2. Varietal
+    const va = da.varietal ? VARIETAL_ORDER[da.varietal] ?? 9 : 9;
+    const vb = db.varietal ? VARIETAL_ORDER[db.varietal] ?? 9 : 9;
+    if (va !== vb) return va - vb;
+    // 3. Process
+    const pa = a.meta.processMethod ? PROCESS_ORDER[a.meta.processMethod] ?? 9 : 9;
+    const pb = b.meta.processMethod ? PROCESS_ORDER[b.meta.processMethod] ?? 9 : 9;
+    if (pa !== pb) return pa - pb;
+    // 4. Grade (Specialty -> Fine -> Standard -> Stale)
+    const ga = GRADE_ORDER[normGrade(a.meta)] ?? 2;
+    const gb = GRADE_ORDER[normGrade(b.meta)] ?? 2;
+    if (ga !== gb) return ga - gb;
+    // 5. Freshness (freshest ageDays first)
+    const fa = a.meta.ageDays ?? 0;
+    const fb = b.meta.ageDays ?? 0;
+    if (fa !== fb) return fa - fb;
+    // 6. Stable tie-breakers
     const noDiff = da.itemNo.localeCompare(db.itemNo);
     if (noDiff !== 0) return noDiff;
-    const qa = a.meta.quality === 'specialty' ? 1 : 0;
-    const qb = b.meta.quality === 'specialty' ? 1 : 0;
-    if (qa !== qb) return qb - qa;
     const ea = a.meta.evenlyDried ? 1 : 0;
     const eb = b.meta.evenlyDried ? 1 : 0;
-    return eb - ea;
+    if (ea !== eb) return eb - ea;
+    return (a.meta.customBlendName ?? '').localeCompare(b.meta.customBlendName ?? '');
   });
 
   const sortedTail = createEmptySlots(sortableSlice.length);
@@ -977,7 +1471,10 @@ export function swapOrMergeSlots(
     const maxStack = ITEM_REGISTRY[a.itemId].maxStack;
     if (b.qty < maxStack) {
       const move = Math.min(a.qty, maxStack - b.qty);
+      const nextAge = blendWeightedAge(b.qty, b.ageDays ?? 0, move, a.ageDays ?? 0);
       b.qty += move;
+      if (nextAge > 0) b.ageDays = nextAge;
+      else delete b.ageDays;
       a.qty -= move;
       if (a.qty <= 0) next[fromIndex] = null;
       return next;
@@ -1021,12 +1518,7 @@ export function splitSlotStack(
   const takeQty = Math.floor(source.qty / 2);
   const remainQty = source.qty - takeQty;
   const next = slots.map((s) => (s ? { ...s } : null));
-  const meta: ItemStackMeta = {
-    quality: source.quality,
-    evenlyDried: source.evenlyDried,
-    processMethod: source.processMethod,
-    blendId: source.blendId,
-  };
+  const meta: ItemStackMeta = extractStackMeta(source);
   next[sourceIndex] = buildStack(source.itemId, remainQty, meta);
   next[destIdx] = buildStack(source.itemId, takeQty, meta);
   return { slots: next, ok: true, splitSlotIndex: destIdx };
@@ -1109,12 +1601,7 @@ export function transferSlotItem(
       moved: 0,
     };
   }
-  const meta: ItemStackMeta = {
-    quality: source.quality,
-    evenlyDried: source.evenlyDried,
-    processMethod: source.processMethod,
-    blendId: source.blendId,
-  };
+  const meta: ItemStackMeta = extractStackMeta(source);
   const want = Math.max(1, Math.min(source.qty, requestedQty ?? source.qty));
   const addRes = addItemToSlots(toSlots, source.itemId, want, meta);
   if (addRes.added <= 0) {
@@ -1157,6 +1644,7 @@ export interface DerivedInventorySummary {
   wood: number;
   stone: number;
   fiber: number;
+  ore: number;
   upgrades: FarmUpgrades;
 }
 
@@ -1217,6 +1705,7 @@ export function deriveInventoryFromSlots(
     wood: getSlotItemCount(slots, 'wood'),
     stone: getSlotItemCount(slots, 'stone'),
     fiber: getSlotItemCount(slots, 'fiber'),
+    ore: getSlotItemCount(slots, 'highland_ore'),
     upgrades: { ...upgrades },
   };
 }

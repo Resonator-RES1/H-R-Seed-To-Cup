@@ -396,15 +396,15 @@ export function TitleScreen({ exiting = false }: TitleScreenProps) {
 
               <div className="journal-divider" />
 
-              {/* Animation Timing */}
+              {/* Animation Style */}
               <div>
                 <div className="flex items-center justify-between text-xs font-extrabold text-[#2B1B17]">
                   <span className="flex items-center gap-2">
                     <SparkClockIcon className="h-4 w-4 shrink-0" />
-                    <span>Animation Timing</span>
+                    <span>Animation Style</span>
                   </span>
                   <span className="text-[11px] font-semibold text-[#5C4234]">
-                    {animationTimingMode === 'stepped' ? 'On Twos' : 'Native 60 FPS'}
+                    Sprites only · Always 60 FPS
                   </span>
                 </div>
                 <div className="mt-2 grid grid-cols-2 gap-2">
@@ -428,7 +428,7 @@ export function TitleScreen({ exiting = false }: TitleScreenProps) {
                         : 'border-[#2B1B17]/40 bg-[#FFF9ED] text-[#4B362C] hover:bg-white'
                     }`}
                   >
-                    Smooth (60 FPS)
+                    Fluid
                   </button>
                 </div>
               </div>

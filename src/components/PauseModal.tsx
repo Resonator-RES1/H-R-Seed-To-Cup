@@ -25,7 +25,8 @@ export const SHORTCUTS = [
   { keys: 'Q', action: 'Jump to Next Carried Seed Pouch' },
   { keys: 'Esc / Right-Click', action: 'Close Modal / Cancel Place / Pause' },
   { keys: '+ / − / Scroll', action: 'Zoom Camera' },
-  { keys: 'M', action: 'Mute / Unmute Audio' },
+  { keys: 'M', action: 'Open Estate & Village Map' },
+  { keys: 'Shift+M', action: 'Mute / Unmute Audio' },
 ];
 
 export function PauseModal() {
@@ -36,12 +37,14 @@ export function PauseModal() {
   const soundVolume = useGameStore((s) => s.soundVolume);
   const muted = useGameStore((s) => s.muted);
   const animationTimingMode = useGameStore((s) => s.animationTimingMode);
+  const smartTapEnabled = useGameStore((s) => s.smartTapEnabled);
   const lastSavedMeta = useGameStore((s) => s.lastSavedMeta);
 
   const setGamePhase = useGameStore((s) => s.setGamePhase);
   const saveGameNow = useGameStore((s) => s.saveGameNow);
   const setSoundVolume = useGameStore((s) => s.setSoundVolume);
   const setAnimationTimingMode = useGameStore((s) => s.setAnimationTimingMode);
+  const setSmartTapEnabled = useGameStore((s) => s.setSmartTapEnabled);
   const toggleMute = useGameStore((s) => s.toggleMute);
   const resetFarm = useGameStore((s) => s.resetFarm);
 
@@ -132,10 +135,10 @@ export function PauseModal() {
           <div className="flex items-center justify-between text-xs font-extrabold text-[#2B1B17]">
             <span className="flex items-center gap-2">
               <SparkClockIcon className="h-4 w-4 shrink-0" />
-              <span>Animation Timing</span>
+              <span>Animation Style</span>
             </span>
             <span className="text-[11px] font-semibold text-[#5C4234]">
-              {animationTimingMode === 'stepped' ? 'On Twos · 60 FPS Move' : 'Native 60 FPS'}
+              Sprites only · Always 60 FPS
             </span>
           </div>
           <div className="mt-2 grid grid-cols-2 gap-2">
@@ -149,7 +152,7 @@ export function PauseModal() {
                   : 'border-[#2B1B17]/40 bg-[#FFF9ED] text-[#4B362C] hover:bg-white'
               }`}
             >
-              Storybook (Stepped)
+              Storybook
             </button>
             <button
               type="button"
@@ -161,7 +164,33 @@ export function PauseModal() {
                   : 'border-[#2B1B17]/40 bg-[#FFF9ED] text-[#4B362C] hover:bg-white'
               }`}
             >
-              Smooth (60 FPS)
+              Fluid
+            </button>
+          </div>
+        </div>
+
+        {/* Smart Tap Tool Toggle (Phase 8A-3) */}
+        <div data-testid="pause-smart-tap-section">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-extrabold text-[#2B1B17]">Smart Tap Tool</div>
+              <p className="mt-0.5 text-[11px] font-semibold text-[#5C4234]">
+                Auto-equips owned tool on clutter, dry soil &amp; ripe bushes · walks on meadow
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={smartTapEnabled}
+              data-testid="pause-smart-tap-toggle"
+              onClick={() => setSmartTapEnabled(!smartTapEnabled)}
+              className={`min-h-[42px] min-w-[74px] shrink-0 cursor-pointer rounded-xl border-2 border-[#2B1B17] px-3 py-1.5 text-xs font-extrabold whitespace-nowrap transition-colors ${
+                smartTapEnabled
+                  ? 'bg-[#2E6B4E] text-[#FFF9ED] shadow-[0_2px_0_#2B1B17]'
+                  : 'bg-[#FFF9ED] text-[#5C4234] hover:bg-white'
+              }`}
+            >
+              {smartTapEnabled ? 'ON' : 'OFF'}
             </button>
           </div>
         </div>

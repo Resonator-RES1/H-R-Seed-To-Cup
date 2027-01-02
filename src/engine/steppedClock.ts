@@ -41,10 +41,22 @@ export function quantizeTime(
  * Lightweight zero-allocation dual-rate clock ticked once per `app.ticker` frame.
  * Exposes quantized timestamps, integer frame counters, and single-frame step edge flags.
  */
+export interface SteppedFpsRates {
+  fast: number;
+  char: number;
+  env: number;
+  water: number;
+}
+
 export class SteppedClock {
   public elapsed = 0;
   public mode: AnimationTimingMode;
   public reducedMotion = false;
+
+  public fastFps: number = STEPPED_FPS.fast;
+  public charFps: number = STEPPED_FPS.char;
+  public envFps: number = STEPPED_FPS.env;
+  public waterFps: number = STEPPED_FPS.water;
 
   public fastStep = 0;
   public charStep = 0;
@@ -67,6 +79,26 @@ export class SteppedClock {
 
   public setMode(mode: AnimationTimingMode): void {
     this.mode = mode;
+    this.syncChannels(true);
+  }
+
+  public setRates(fast: number, char: number, env: number, water: number): void {
+    const nf = Math.max(1, fast);
+    const nc = Math.max(1, char);
+    const ne = Math.max(1, env);
+    const nw = Math.max(1, water);
+    if (
+      nf === this.fastFps &&
+      nc === this.charFps &&
+      ne === this.envFps &&
+      nw === this.waterFps
+    ) {
+      return;
+    }
+    this.fastFps = nf;
+    this.charFps = nc;
+    this.envFps = ne;
+    this.waterFps = nw;
     this.syncChannels(true);
   }
 
@@ -99,15 +131,20 @@ export class SteppedClock {
 
   private syncChannels(force: boolean): void {
     const t = this.elapsed;
+    const fFps = this.fastFps;
+    const cFps = this.charFps;
+    const eFps = this.envFps;
+    const wFps = this.waterFps;
+
     if (this.mode === 'smooth') {
       this.fastStep = t;
       this.charStep = t;
       this.envStep = t;
       this.waterStep = t;
-      this.fastFrame = Math.floor(t * STEPPED_FPS.fast);
-      this.charFrame = Math.floor(t * STEPPED_FPS.char);
-      this.envFrame = Math.floor(t * STEPPED_FPS.env);
-      this.waterFrame = Math.floor(t * STEPPED_FPS.water);
+      this.fastFrame = Math.floor(t * fFps);
+      this.charFrame = Math.floor(t * cFps);
+      this.envFrame = Math.floor(t * eFps);
+      this.waterFrame = Math.floor(t * wFps);
       this.fastTicked = true;
       this.charTicked = true;
       this.envTicked = true;
@@ -115,10 +152,10 @@ export class SteppedClock {
       return;
     }
 
-    const nextFastFrame = Math.floor(t * STEPPED_FPS.fast);
-    const nextCharFrame = Math.floor(t * STEPPED_FPS.char);
-    const nextEnvFrame = Math.floor(t * STEPPED_FPS.env);
-    const nextWaterFrame = Math.floor(t * STEPPED_FPS.water);
+    const nextFastFrame = Math.floor(t * fFps);
+    const nextCharFrame = Math.floor(t * cFps);
+    const nextEnvFrame = Math.floor(t * eFps);
+    const nextWaterFrame = Math.floor(t * wFps);
 
     this.fastTicked = force || nextFastFrame !== this.fastFrame;
     this.charTicked = force || nextCharFrame !== this.charFrame;
@@ -130,10 +167,10 @@ export class SteppedClock {
     this.envFrame = nextEnvFrame;
     this.waterFrame = nextWaterFrame;
 
-    this.fastStep = nextFastFrame / STEPPED_FPS.fast;
-    this.charStep = nextCharFrame / STEPPED_FPS.char;
-    this.envStep = nextEnvFrame / STEPPED_FPS.env;
-    this.waterStep = nextWaterFrame / STEPPED_FPS.water;
+    this.fastStep = nextFastFrame / fFps;
+    this.charStep = nextCharFrame / cFps;
+    this.envStep = nextEnvFrame / eFps;
+    this.waterStep = nextWaterFrame / wFps;
   }
 
   /** Quantizes a phase value (radians or cycles) onto the chosen stepped cadence. */
@@ -234,8 +271,11 @@ export function classifyFootstepSurface(
   const tile = row?.[tx];
   if (!tile) return 'grass';
 
-  // Bridges and the Highland Overlook timber viewing deck sound like hollow wood
-  if (tile.terrain === 'bridge') return 'wood';
+  // Bridges, interior timber floors, and the Highland Overlook deck sound like hollow wood
+  if (tile.terrain === 'bridge' || tile.terrain === 'interior_wood') return 'wood';
+  if (tile.terrain === 'interior_flagstone' || tile.terrain === 'interior_glasshouse_stone') {
+    return tile.soil !== 'none' ? 'dirt' : 'cobble';
+  }
   if (map.overlookRects) {
     for (let i = 0; i < map.overlookRects.length; i++) {
       const r = map.overlookRects[i];

@@ -1,4 +1,5 @@
 import React from 'react';
+import { canDismissActiveModal, useGameStore } from '../state/gameStore';
 import { CloseIcon } from './MenuIcons';
 
 interface ModalFrameProps {
@@ -36,8 +37,14 @@ export function ModalFrame({
   inline = false,
   children,
 }: ModalFrameProps) {
+  const stopProp = (e: React.SyntheticEvent) => {
+    e.stopPropagation();
+  };
+
   const sheet = (
     <div
+      onPointerDown={stopProp}
+      onTouchStart={stopProp}
       className={`modal-pop-in relative flex max-h-[90vh] w-full ${maxWidthClass} flex-col overflow-hidden rounded-2xl border-2 border-[#2B1B17] bg-[#FBF3E2] text-[#2B1B17] shadow-[0_8px_0_#2B1B17,0_22px_48px_rgba(24,14,10,0.45)]`}
     >
       {/* Carved Roasted-Walnut Header Bar */}
@@ -76,7 +83,7 @@ export function ModalFrame({
               aria-label={closeLabel}
               data-testid={closeTestId}
               onClick={onClose}
-              className="parchment-btn flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[#2B1B17] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F3CF7A]"
+              className="parchment-btn flex min-h-[42px] min-w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-xl text-[#2B1B17] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F3CF7A]"
             >
               <CloseIcon className="h-4 w-4" />
             </button>
@@ -111,9 +118,15 @@ export function ModalFrame({
       aria-modal="true"
       aria-labelledby={titleId}
       data-testid={dialogTestId}
+      onPointerDown={stopProp}
+      onTouchStart={stopProp}
       className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-[#2B1B17]/58 p-3 backdrop-blur-[2px] sm:p-5"
       onClick={(e) => {
-        if (onClose && e.target === e.currentTarget) {
+        if (
+          onClose &&
+          e.target === e.currentTarget &&
+          canDismissActiveModal(useGameStore.getState().modalOpenedAtMs)
+        ) {
           onClose();
         }
       }}

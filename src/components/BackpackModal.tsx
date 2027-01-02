@@ -3,12 +3,14 @@ import {
   CRAFTING_RECIPES,
   ITEM_REGISTRY,
   formatItemQty,
+  getFreshnessCategoryForItem,
   getSlotItemCount,
   getToolKindForItem,
   getUsedSlotCount,
   isRoastedCoffeeItem,
   isToolItem,
 } from '../data/items';
+import { HAND_TOOL_SPECS } from '../data/hardwareTiers';
 import {
   BACKPACK_BASE_CAPACITY,
   BACKPACK_LARGE_CAPACITY,
@@ -16,8 +18,15 @@ import {
   UPGRADE_COSTS,
   formatProcessingMethod,
 } from '../engine/worldConfig';
-import { useGameStore } from '../state/gameStore';
+import {
+  describeFreshnessBadge,
+  formatCoffeeGrade,
+  resolveCoffeeGrade,
+} from '../sim/freshness';
+import { getGlobalItemBreakdown } from '../sim/globalStorage';
+import { canDismissActiveModal, useGameStore } from '../state/gameStore';
 import { BackpackIcon, ItemIcon } from './ItemIcons';
+import { SlotShorthand } from './SlotShorthand';
 
 const HOTBAR_KEYCAPS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
 
@@ -29,6 +38,9 @@ export function BackpackModal() {
   const activeHotbarCol = useGameStore((s) => s.activeHotbarCol);
   const lockHotbarOnSort = useGameStore((s) => s.lockHotbarOnSort);
   const inventory = useGameStore((s) => s.inventory);
+  const toolTiers = useGameStore((s) => s.toolTiers);
+  const chests = useGameStore((s) => s.chests);
+  const storageContainers = useGameStore((s) => s.storageContainers);
 
   const setBackpackModalOpen = useGameStore((s) => s.setBackpackModalOpen);
   const setBackpackTab = useGameStore((s) => s.setBackpackTab);
@@ -47,16 +59,35 @@ export function BackpackModal() {
     return first >= 0 ? first : null;
   });
 
-  const isCopperCan = inventory.upgrades.copperWateringCan;
+  const pools = { backpackSlots, chests, storageContainers };
+  const isCopperCan = toolTiers.wateringCan >= 2 || inventory.upgrades.copperWateringCan;
   const usedSlots = getUsedSlotCount(backpackSlots);
-  const woodCount = getSlotItemCount(backpackSlots, 'wood');
-  const stoneCount = getSlotItemCount(backpackSlots, 'stone');
-  const fiberCount = getSlotItemCount(backpackSlots, 'fiber');
+  const woodStock = getGlobalItemBreakdown(pools, 'wood');
+  const stoneStock = getGlobalItemBreakdown(pools, 'stone');
+  const fiberStock = getGlobalItemBreakdown(pools, 'fiber');
+  const oreStock = getGlobalItemBreakdown(pools, 'highland_ore');
+  const woodCount = woodStock.total;
+  const stoneCount = stoneStock.total;
+  const fiberCount = fiberStock.total;
+  const oreCount = oreStock.total;
   const singleOriginRoastedKg = backpackSlots.reduce((sum, s) => {
     if (!s || s.itemId === 'house_blend' || !isRoastedCoffeeItem(s.itemId)) return sum;
     return sum + s.qty;
   }, 0);
   const houseBlendCount = getSlotItemCount(backpackSlots, 'house_blend');
+
+  const getToolTierInfo = (toolKind: ReturnType<typeof getToolKindForItem>) => {
+    if (!toolKind || toolKind === 'pickaxe') return null;
+    const key =
+      toolKind === 'watering_can'
+        ? 'wateringCan'
+        : toolKind === 'harvest_basket'
+          ? 'basket'
+          : toolKind;
+    const tier = toolTiers[key];
+    const spec = HAND_TOOL_SPECS[key].find((s) => s.tier === tier);
+    return { tier, spec };
+  };
 
   const inspectIdx = heldSlotIdx ?? hoveredSlotIdx ?? selectedSlotIdx;
   const inspectedSlot =
@@ -113,8 +144,9 @@ export function BackpackModal() {
     const isPlaceable = Boolean(def?.placeable);
     const keycap = rowIndex === 0 ? HOTBAR_KEYCAPS[idx] : null;
 
+    const toolTierInfo = getToolTierInfo(toolKind);
     const displayName =
-      def && toolKind === 'watering_can' && isCopperCan ? 'Copper Watering Can' : def?.name;
+      slot?.customBlendName ?? toolTierInfo?.spec?.name ?? def?.name;
 
     return (
       <button
@@ -178,18 +210,31 @@ export function BackpackModal() {
                 {def.unit === 'kg' ? `${slot.qty}kg` : slot.qty}
               </span>
             )}
-            {toolKind === 'watering_can' && isCopperCan && (
+            {toolTierInfo && toolTierInfo.tier >= 2 && (
               <span className="font-mono-num absolute top-0.5 right-0.5 rounded bg-[#2B1B17] px-0.5 text-[7px] leading-tight font-bold text-[#F5C16C]">
-                ×3
+                T{toolTierInfo.tier}
               </span>
             )}
-            {(slot.quality === 'specialty' || slot.evenlyDried) && (
+            <SlotShorthand
+              slot={slot}
+              hideStar={true}
+              hasTopLeftKeycap={Boolean(keycap)}
+            />
+            {(slot.quality === 'specialty' ||
+              slot.grade === 'specialty' ||
+              slot.evenlyDried ||
+              slot.barrelAged ||
+              slot.exoticMicroLot) && (
               <span
                 data-testid={`backpack-star-${slot.itemId}`}
                 title={
-                  slot.quality === 'specialty'
-                    ? '★ Specialty Grade (+40% Value · +2 Rep)'
-                    : '★ Evenly Cured (+8% Roaster Sweet-Spot)'
+                  slot.exoticMicroLot
+                    ? '★ Exotic Micro-Lot (+35%)'
+                    : slot.barrelAged
+                      ? '★ Barrel-Aged (+30%)'
+                      : slot.grade === 'specialty' || slot.quality === 'specialty'
+                        ? '★ Specialty Grade (+40% Value · +2 Rep)'
+                        : '★ Evenly Cured (+8% Roaster Sweet-Spot)'
                 }
                 className="absolute top-0.5 right-0.5 text-[10px] leading-none font-black text-[#B87712]"
               >
@@ -209,20 +254,33 @@ export function BackpackModal() {
     );
   };
 
+  const stopProp = (e: React.SyntheticEvent) => {
+    e.stopPropagation();
+  };
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="backpack-modal-title"
       data-testid="backpack-modal"
+      onPointerDown={stopProp}
+      onTouchStart={stopProp}
       className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-[#2B1B17]/55 p-3 sm:p-4"
       onClick={(e) => {
-        if (e.target === e.currentTarget) {
+        if (
+          e.target === e.currentTarget &&
+          canDismissActiveModal(useGameStore.getState().modalOpenedAtMs)
+        ) {
           setBackpackModalOpen(false);
         }
       }}
     >
-      <div className="journal-sheet flex max-h-[90vh] w-full max-w-4xl flex-col rounded-2xl p-5 text-[#2B1B17] sm:p-6">
+      <div
+        onPointerDown={stopProp}
+        onTouchStart={stopProp}
+        className="journal-sheet flex max-h-[90vh] w-full max-w-4xl flex-col rounded-2xl p-5 text-[#2B1B17] sm:p-6"
+      >
         {/* Header */}
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -418,9 +476,9 @@ export function BackpackModal() {
                           {inspectedItem.category}
                         </div>
                         <h3 className="font-display text-sm leading-tight font-extrabold text-[#2B1B17] sm:text-base">
-                          {inspectedToolKind === 'watering_can' && isCopperCan
-                            ? 'Copper Watering Can'
-                            : inspectedItem.name}
+                          {inspectedSlot.customBlendName ??
+                            getToolTierInfo(inspectedToolKind)?.spec?.name ??
+                            inspectedItem.name}
                         </h3>
                       </div>
                     </div>
@@ -428,7 +486,7 @@ export function BackpackModal() {
                     <div className="journal-divider my-2.5" />
 
                     <p className="text-xs leading-relaxed font-semibold text-[#4B362C]">
-                      {inspectedItem.description}
+                      {getToolTierInfo(inspectedToolKind)?.spec?.summary ?? inspectedItem.description}
                     </p>
 
                     <div className="mt-3 space-y-1 rounded-lg border border-[#2B1B17]/25 bg-[#FBF3E2] px-2.5 py-2 text-xs font-bold">
@@ -451,18 +509,61 @@ export function BackpackModal() {
                       )}
                       {inspectedToolKind && (
                         <div className="flex justify-between">
-                          <span className="text-[#5C4234]">Gear Type</span>
-                          <span className="text-[#255C46]">Core Farm Tool</span>
-                        </div>
-                      )}
-                      {inspectedSlot.quality === 'specialty' && (
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="shrink-0 text-[#7D5308]">Grade</span>
-                          <span className="text-right font-extrabold text-[#8E650C]">
-                            ★ Specialty (+40% · +2 Rep)
+                          <span className="text-[#5C4234]">Gear Tier</span>
+                          <span className="text-[#255C46]">
+                            {getToolTierInfo(inspectedToolKind)?.spec?.shortName ?? 'Core Farm Tool'}
                           </span>
                         </div>
                       )}
+                      {(() => {
+                        const freshCat = getFreshnessCategoryForItem(inspectedSlot.itemId);
+                        if (freshCat === 'none') return null;
+                        const grade = resolveCoffeeGrade(inspectedSlot.grade, inspectedSlot.quality);
+                        const freshBadge = describeFreshnessBadge(
+                          freshCat,
+                          {
+                            grade,
+                            ageDays: inspectedSlot.ageDays ?? 0,
+                            caskDays: inspectedSlot.caskDays ?? 0,
+                            barrelAged: inspectedSlot.barrelAged,
+                            exoticMicroLot: inspectedSlot.exoticMicroLot,
+                            overFermented: inspectedSlot.overFermented,
+                            hermeticSealed: inspectedSlot.hermeticSealed,
+                            vacuumLocked: inspectedSlot.vacuumLocked,
+                          },
+                          'backpack'
+                        );
+                        return (
+                          <>
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="shrink-0 text-[#5C4234]">Grade</span>
+                              <span
+                                data-testid="backpack-inspect-grade"
+                                className={`text-right font-extrabold ${
+                                  grade === 'specialty'
+                                    ? 'text-[#8E650C]'
+                                    : grade === 'stale'
+                                      ? 'text-[#8B3A22]'
+                                      : 'text-[#255C46]'
+                                }`}
+                              >
+                                {formatCoffeeGrade(grade)}
+                              </span>
+                            </div>
+                            {freshBadge && (
+                              <div className="flex items-start justify-between gap-2">
+                                <span className="shrink-0 text-[#5C4234]">Freshness</span>
+                                <span
+                                  data-testid="backpack-inspect-freshness"
+                                  className="font-mono-num text-right font-extrabold text-[#2B1B17]"
+                                >
+                                  {freshBadge.label}
+                                </span>
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
                       {inspectedSlot.processMethod && (
                         <div className="flex justify-between">
                           <span className="text-[#5C4234]">Process</span>
@@ -471,11 +572,33 @@ export function BackpackModal() {
                           </span>
                         </div>
                       )}
+                      {inspectedSlot.barrelAged && (
+                        <div className="flex justify-between">
+                          <span className="text-[#7D5308]">Cask Tag</span>
+                          <span className="font-extrabold text-[#8E650C]">
+                            ★ Barrel-Aged (+30%)
+                          </span>
+                        </div>
+                      )}
+                      {inspectedSlot.exoticMicroLot && (
+                        <div className="flex justify-between">
+                          <span className="text-[#6E345A]">Ferment</span>
+                          <span className="font-extrabold text-[#6E345A]">
+                            ★ Exotic Micro-Lot (+35%)
+                          </span>
+                        </div>
+                      )}
+                      {inspectedSlot.overFermented && (
+                        <div className="flex justify-between">
+                          <span className="text-[#8B3A22]">Warning</span>
+                          <span className="font-extrabold text-[#8B3A22]">Over-Fermented</span>
+                        </div>
+                      )}
                       {inspectedSlot.evenlyDried && (
                         <div className="flex items-start justify-between gap-2">
                           <span className="shrink-0 text-[#7D5308]">Curing</span>
                           <span className="text-right font-extrabold text-[#8E650C]">
-                            ★ Evenly Cured (+8%)
+                            ★ Evenly Cured (+{toolTiers.rake >= 2 ? 12 : 8}%)
                           </span>
                         </div>
                       )}
@@ -519,7 +642,7 @@ export function BackpackModal() {
             /* CRAFTING TAB */
             <div className="space-y-3">
               {/* Live Material Strip */}
-              <div className="grid grid-cols-3 gap-2 rounded-xl border-2 border-[#2B1B17] bg-[#F1E3C6] p-2.5 text-xs font-extrabold">
+              <div className="grid grid-cols-2 gap-2 rounded-xl border-2 border-[#2B1B17] bg-[#F1E3C6] p-2.5 text-xs font-extrabold sm:grid-cols-4">
                 <div className="flex items-center justify-between rounded-lg bg-[#FBF3E2] px-2.5 py-1.5">
                   <span className="flex items-center gap-1.5">
                     <ItemIcon itemId="wood" className="h-5 w-5" />
@@ -540,6 +663,15 @@ export function BackpackModal() {
                 </div>
                 <div className="flex items-center justify-between rounded-lg bg-[#FBF3E2] px-2.5 py-1.5">
                   <span className="flex items-center gap-1.5">
+                    <ItemIcon itemId="highland_ore" className="h-5 w-5" />
+                    Ore
+                  </span>
+                  <span data-testid="craft-mat-ore" className="font-mono-num">
+                    {oreCount}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between rounded-lg bg-[#FBF3E2] px-2.5 py-1.5">
+                  <span className="flex items-center gap-1.5">
                     <ItemIcon itemId="fiber" className="h-5 w-5" />
                     Fiber
                   </span>
@@ -554,7 +686,7 @@ export function BackpackModal() {
                 const outputDef = ITEM_REGISTRY[recipe.outputItemId];
                 const ownedQty = getSlotItemCount(backpackSlots, recipe.outputItemId);
                 const canAfford = recipe.ingredients.every(
-                  (ing) => getSlotItemCount(backpackSlots, ing.itemId) >= ing.qty
+                  (ing) => getGlobalItemBreakdown(pools, ing.itemId).total >= ing.qty
                 );
 
                 return (
@@ -588,7 +720,8 @@ export function BackpackModal() {
                         </p>
                         <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] font-extrabold">
                           {recipe.ingredients.map((ing) => {
-                            const have = getSlotItemCount(backpackSlots, ing.itemId);
+                            const breakdown = getGlobalItemBreakdown(pools, ing.itemId);
+                            const have = breakdown.total;
                             const ok = have >= ing.qty;
                             const ingDef = ITEM_REGISTRY[ing.itemId];
                             return (
@@ -600,6 +733,7 @@ export function BackpackModal() {
                               >
                                 <ItemIcon itemId={ing.itemId} className="h-4 w-4" />
                                 {ingDef.shortName} {have}/{ing.qty}
+                                {breakdown.storage > 0 ? ' (Pack + Chest)' : ''}
                               </span>
                             );
                           })}

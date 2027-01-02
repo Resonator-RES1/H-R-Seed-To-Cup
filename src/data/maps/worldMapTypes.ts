@@ -3,6 +3,7 @@
  * Leaf module with zero imports from individual map blueprints (prevents circular ESM cycles).
  */
 
+import type { EstateBuildingId } from '../estateBuildings';
 import type {
   ClutterType,
   CropStage,
@@ -18,6 +19,13 @@ import type {
 export interface GridCoord {
   tx: number;
   ty: number;
+}
+
+export interface GridRect {
+  minTx: number;
+  maxTx: number;
+  minTy: number;
+  maxTy: number;
 }
 
 export interface TileFlags {
@@ -43,6 +51,11 @@ export interface MapWarp {
   targetTx: number;
   targetTy: number;
   label: string;
+  arrivalFacing?: 'up' | 'down' | 'left' | 'right';
+  /** Defaults to `'walk'` (step onto edge/exit mat). `'interact'` warps on `[E]` or tap. */
+  triggerMode?: 'walk' | 'interact';
+  /** Optional building unlock gate required before this warp can be entered. */
+  requiresBuilding?: EstateBuildingId;
 }
 
 export interface WorldBuildingPlacement {
@@ -58,6 +71,25 @@ export interface WorldBuildingPlacement {
   interactTile?: GridCoord;
   regularId?: RegularId;
   label?: string;
+  /** Links an exterior farm/terrace lot to an `EstateBuildingId` lifecycle state. */
+  buildingLotId?: EstateBuildingId;
+}
+
+export interface StationPadPlacement {
+  id: string;
+  kind:
+    | 'depulper'
+    | 'fermenter'
+    | 'huller'
+    | 'green_storage'
+    | 'drum_roaster'
+    | 'cupping_table'
+    | 'aging_casks';
+  label: string;
+  tx: number;
+  ty: number;
+  width: number;
+  height: number;
 }
 
 export interface MailboxPlacement {
@@ -98,6 +130,24 @@ export interface WorldMapConfig {
   cols: number;
   rows: number;
   spawnTile: GridCoord;
+  /** Optional wake-up tile inside Cabin beside the bed (used by morning rollover). */
+  wakeSpawnTile?: GridCoord;
+  /** True for enclosed interior maps (suppresses outdoor clouds/rain/birds, muffled audio). */
+  isInterior?: boolean;
+  /** True for Highland Glasshouse (skylight sunbeams, pollen motes, rain-on-glass audio). */
+  isGlasshouse?: boolean;
+  /** True when crops & drying are shielded from outdoor rain-stalls & seasonal weather damage. */
+  isClimateControlled?: boolean;
+  /** Base floor material for interior maps. */
+  interiorFloor?: 'wood' | 'flagstone' | 'glasshouse_stone';
+  /** Raised stone-curbed plantable beds inside Glasshouse interiors. */
+  interiorBedRects?: GridRect[];
+  /** Non-river water refill fixtures (interior stone trough, wet mill wash basin). */
+  waterRefillTiles?: GridCoord[];
+  /** Dedicated floor anchor pads inside Wet Mill & Roastery ready for Phase 8A-2 machines. */
+  stationPads?: StationPadPlacement[];
+  /** Rectangles where Highland Inga shade trees may NEVER be planted (lots, doorways, warps). */
+  shadeTreeExclusionZones?: GridRect[];
   hasTerrace: boolean;
   waterCols: number[];
   terraceRows: number[];
@@ -106,10 +156,10 @@ export interface WorldMapConfig {
   stairsCols: number[];
   bridgeRow: number;
   waterTiles: Array<{ tx: number; ty: number; terrain: 'water' | 'waterfall' | 'bridge' }>;
-  pathRects: Array<{ minTx: number; maxTx: number; minTy: number; maxTy: number }>;
-  cobbleRects?: Array<{ minTx: number; maxTx: number; minTy: number; maxTy: number }>;
-  overlookRects?: Array<{ minTx: number; maxTx: number; minTy: number; maxTy: number }>;
-  plantableBounds: { minTx: number; maxTx: number; minTy: number; maxTy: number } | null;
+  pathRects: GridRect[];
+  cobbleRects?: GridRect[];
+  overlookRects?: GridRect[];
+  plantableBounds: GridRect | null;
   warpToCityTiles: GridCoord[];
   warps: MapWarp[];
   buildings: WorldBuildingPlacement[];
@@ -124,12 +174,24 @@ export interface WorldMapConfig {
   pathsMask: TileFlags[][];
 }
 
+export function isPointInRects(rects: readonly GridRect[] | undefined, tx: number, ty: number): boolean {
+  if (!rects || rects.length === 0) return false;
+  for (let i = 0; i < rects.length; i++) {
+    const r = rects[i];
+    if (tx >= r.minTx && tx <= r.maxTx && ty >= r.minTy && ty <= r.maxTy) return true;
+  }
+  return false;
+}
+
 export function buildWorldPathsMask(map: Omit<WorldMapConfig, 'pathsMask'>): TileFlags[][] {
   const stairsColSet = new Set(map.stairsCols);
   const waterLookup = new Map<string, 'water' | 'waterfall' | 'bridge'>();
   for (const w of map.waterTiles) {
     waterLookup.set(`${w.tx},${w.ty}`, w.terrain);
   }
+  const extraWaterRefillSet = new Set(
+    (map.waterRefillTiles ?? []).map((c) => `${c.tx},${c.ty}`)
+  );
 
   const warpSet = new Set([
     ...map.warpToCityTiles.map((c) => `${c.tx},${c.ty}`),
@@ -154,21 +216,38 @@ export function buildWorldPathsMask(map: Omit<WorldMapConfig, 'pathsMask'>): Til
   ]);
   const initialPlotSet = new Set(map.initialPlots.map((p) => `${p.tx},${p.ty}`));
 
-  const isInRects = (
-    rects: Array<{ minTx: number; maxTx: number; minTy: number; maxTy: number }> | undefined,
-    tx: number,
-    ty: number
-  ) =>
-    Boolean(
-      rects?.some((r) => tx >= r.minTx && tx <= r.maxTx && ty >= r.minTy && ty <= r.maxTy)
-    );
-
   const mask: TileFlags[][] = [];
   for (let ty = 0; ty < map.rows; ty++) {
     const row: TileFlags[] = [];
     for (let tx = 0; tx < map.cols; tx++) {
       const key = `${tx},${ty}`;
       const waterTerrain = waterLookup.get(key);
+
+      if (map.isInterior) {
+        const isInteriorWall =
+          ty === 0 || ty === 1 || ty === map.rows - 1 || tx === 0 || tx === map.cols - 1;
+        const waterRefill =
+          waterTerrain === 'water' ||
+          waterTerrain === 'waterfall' ||
+          extraWaterRefillSet.has(key);
+        const blocking =
+          isInteriorWall ||
+          waterRefill ||
+          buildingBlockSet.has(key) ||
+          propBlockSet.has(key);
+        const inInteriorBed = isPointInRects(map.interiorBedRects, tx, ty);
+        const diggable = (inInteriorBed && !blocking) || initialPlotSet.has(key);
+
+        row.push({
+          diggable,
+          clutterSpawn: false,
+          waterRefill,
+          warpToCity: warpSet.has(key),
+          blocking,
+        });
+        continue;
+      }
+
       const isWall =
         map.hasTerrace &&
         !waterTerrain &&
@@ -183,18 +262,25 @@ export function buildWorldPathsMask(map: Omit<WorldMapConfig, 'pathsMask'>): Til
         tx >= map.wallColRange[0] &&
         tx <= map.wallColRange[1] &&
         stairsColSet.has(tx);
-      const isCobble = !waterTerrain && !isWall && !isStairs && isInRects(map.cobbleRects, tx, ty);
+      const isCobble = !waterTerrain && !isWall && !isStairs && isPointInRects(map.cobbleRects, tx, ty);
       const isOverlook =
-        !waterTerrain && !isWall && !isStairs && !isCobble && isInRects(map.overlookRects, tx, ty);
+        !waterTerrain &&
+        !isWall &&
+        !isStairs &&
+        !isCobble &&
+        isPointInRects(map.overlookRects, tx, ty);
       const isPath =
         !waterTerrain &&
         !isWall &&
         !isStairs &&
         !isCobble &&
         !isOverlook &&
-        isInRects(map.pathRects, tx, ty);
+        isPointInRects(map.pathRects, tx, ty);
 
-      const waterRefill = waterTerrain === 'water' || waterTerrain === 'waterfall';
+      const waterRefill =
+        waterTerrain === 'water' ||
+        waterTerrain === 'waterfall' ||
+        extraWaterRefillSet.has(key);
       const warpToCity = warpSet.has(key);
       const blocking =
         waterRefill ||
@@ -254,37 +340,48 @@ export function buildTilesFromWorldMap(map: WorldMapConfig): TileData[][] {
     waterLookup.set(`${w.tx},${w.ty}`, w.terrain);
   }
 
-  const isInRects = (
-    rects: Array<{ minTx: number; maxTx: number; minTy: number; maxTy: number }> | undefined,
-    tx: number,
-    ty: number
-  ) =>
-    Boolean(
-      rects?.some((r) => tx >= r.minTx && tx <= r.maxTx && ty >= r.minTy && ty <= r.maxTy)
-    );
-
   const grid: TileData[][] = [];
   for (let ty = 0; ty < map.rows; ty++) {
     const row: TileData[] = [];
     for (let tx = 0; tx < map.cols; tx++) {
-      let terrain: TerrainType = terraceRowSet.has(ty) ? 'terrace_grass' : 'meadow';
+      let terrain: TerrainType;
 
-      const waterTerrain = waterLookup.get(`${tx},${ty}`);
-      if (waterTerrain) {
-        terrain = waterTerrain;
-      } else if (
-        map.hasTerrace &&
-        ty === map.wallRow &&
-        tx >= map.wallColRange[0] &&
-        tx <= map.wallColRange[1]
-      ) {
-        terrain = stairsColSet.has(tx) ? 'terrace_stairs' : 'terrace_wall';
-      } else if (isInRects(map.cobbleRects, tx, ty)) {
-        terrain = 'cobble_plaza';
-      } else if (isInRects(map.overlookRects, tx, ty)) {
-        terrain = 'overlook_deck';
-      } else if ((terrain === 'meadow' || terrain === 'terrace_grass') && isInRects(map.pathRects, tx, ty)) {
-        terrain = 'path';
+      if (map.isInterior) {
+        const isInteriorWall =
+          ty === 0 || ty === 1 || ty === map.rows - 1 || tx === 0 || tx === map.cols - 1;
+        if (isInteriorWall) {
+          terrain = 'interior_wall';
+        } else if (waterLookup.has(`${tx},${ty}`)) {
+          terrain = waterLookup.get(`${tx},${ty}`)!;
+        } else if (map.interiorFloor === 'flagstone') {
+          terrain = 'interior_flagstone';
+        } else if (map.interiorFloor === 'glasshouse_stone') {
+          terrain = 'interior_glasshouse_stone';
+        } else {
+          terrain = 'interior_wood';
+        }
+      } else {
+        terrain = terraceRowSet.has(ty) ? 'terrace_grass' : 'meadow';
+        const waterTerrain = waterLookup.get(`${tx},${ty}`);
+        if (waterTerrain) {
+          terrain = waterTerrain;
+        } else if (
+          map.hasTerrace &&
+          ty === map.wallRow &&
+          tx >= map.wallColRange[0] &&
+          tx <= map.wallColRange[1]
+        ) {
+          terrain = stairsColSet.has(tx) ? 'terrace_stairs' : 'terrace_wall';
+        } else if (isPointInRects(map.cobbleRects, tx, ty)) {
+          terrain = 'cobble_plaza';
+        } else if (isPointInRects(map.overlookRects, tx, ty)) {
+          terrain = 'overlook_deck';
+        } else if (
+          (terrain === 'meadow' || terrain === 'terrace_grass') &&
+          isPointInRects(map.pathRects, tx, ty)
+        ) {
+          terrain = 'path';
+        }
       }
 
       const flags = getWorldTileFlags(map, tx, ty);
@@ -346,7 +443,7 @@ export function buildTilesFromWorldMap(map: WorldMapConfig): TileData[][] {
 
   for (const plot of map.initialPlots) {
     setTile(plot.tx, plot.ty, {
-      terrain: 'meadow',
+      terrain: map.isInterior ? grid[plot.ty][plot.tx].terrain : 'meadow',
       plantable: true,
       soil: plot.soil,
       cropStage: plot.cropStage,

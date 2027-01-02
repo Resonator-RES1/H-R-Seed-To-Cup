@@ -1,4 +1,5 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useSyncExternalStore } from 'react';
+import { getTuning, subscribeTuning } from '../config/tuning';
 import {
   ITEM_REGISTRY,
   getToolKindForItem,
@@ -8,24 +9,32 @@ import {
 import { formatBuffDuration, formatClock, getHotbarRowCount } from '../engine/simulation';
 import {
   HOTBAR_SLOTS,
-  MAX_ZOOM,
   MIN_ZOOM,
   WeatherType,
   formatSeasonName,
 } from '../engine/worldConfig';
-import { useGameStore } from '../state/gameStore';
+import { isAnyFullModalOpen, useGameStore } from '../state/gameStore';
 import { getWorldMap } from '../data/maps/mapRegistry';
+import { HAND_TOOL_SPECS } from '../data/hardwareTiers';
 import { BackpackModal } from './BackpackModal';
 import { CabinModal } from './CabinModal';
 import { ChestModal } from './ChestModal';
 import { CityModal } from './CityModal';
+import { CuppingTableModal } from './CuppingTableModal';
+import { DevTuningDrawer } from './DevTuningDrawer';
 import { DialogueModal } from './DialogueModal';
 import { DryingRackModal } from './DryingRackModal';
+import { EstateMapModal } from './EstateMapModal';
 import { FarmSupplyModal } from './FarmSupplyModal';
+import { FieldJournalModal } from './FieldJournalModal';
 import { BackpackIcon, ItemIcon } from './ItemIcons';
 import { MarketStallModal } from './MarketStallModal';
 import { PauseModal } from './PauseModal';
 import { RoasterModal } from './RoasterModal';
+import { SlotShorthand } from './SlotShorthand';
+import { TileInspectCard } from './TileInspectCard';
+import { TypedStorageModal } from './TypedStorageModal';
+import { WetMillModal } from './WetMillModal';
 import {
   CoffeeCupIcon,
   CoinIcon,
@@ -64,10 +73,17 @@ export function FarmHUD() {
   const cityModalOpen = useGameStore((s) => s.cityModalOpen);
   const marketModalOpen = useGameStore((s) => s.marketModalOpen);
   const supplyModalOpen = useGameStore((s) => s.supplyModalOpen);
+  const journalModalOpen = useGameStore((s) => s.journalModalOpen);
   const activeDialogueRegularId = useGameStore((s) => s.activeDialogueRegularId);
   const backpackModalOpen = useGameStore((s) => s.backpackModalOpen);
   const activeChestId = useGameStore((s) => s.activeChestId);
   const activeDryingRackId = useGameStore((s) => s.activeDryingRackId);
+  const activeWetMillStation = useGameStore((s) => s.activeWetMillStation);
+  const activeTypedStorage = useGameStore((s) => s.activeTypedStorage);
+  const cuppingModalOpen = useGameStore((s) => s.cuppingModalOpen);
+  const mapModalOpen = useGameStore((s) => s.mapModalOpen);
+  const isClockPaused = useGameStore((s) => isAnyFullModalOpen(s));
+  const toolTiers = useGameStore((s) => s.toolTiers);
   const placementItemId = useGameStore((s) => s.placementItemId);
   const toastMessage = useGameStore((s) => s.toastMessage);
   const saveToastMessage = useGameStore((s) => s.saveToastMessage);
@@ -80,11 +96,13 @@ export function FarmHUD() {
   const cycleSeedVarietal = useGameStore((s) => s.cycleSeedVarietal);
   const setGamePhase = useGameStore((s) => s.setGamePhase);
   const setBackpackModalOpen = useGameStore((s) => s.setBackpackModalOpen);
+  const setMapModalOpen = useGameStore((s) => s.setMapModalOpen);
   const cancelPlacementMode = useGameStore((s) => s.cancelPlacementMode);
   const adjustZoom = useGameStore((s) => s.adjustZoom);
   const toggleMute = useGameStore((s) => s.toggleMute);
   const clearToast = useGameStore((s) => s.clearToast);
   const clearSaveToast = useGameStore((s) => s.clearSaveToast);
+  const tuning = useSyncExternalStore(subscribeTuning, getTuning, getTuning);
 
   useEffect(() => {
     document.body.dataset.state = gamePhase;
@@ -106,7 +124,7 @@ export function FarmHUD() {
     return () => window.clearTimeout(timer);
   }, [saveToastMessage, clearSaveToast]);
 
-  const isCopperCan = inventory.upgrades.copperWateringCan;
+  const isCopperCan = toolTiers.wateringCan >= 2 || inventory.upgrades.copperWateringCan;
   const usedBagSlots = getUsedSlotCount(backpackSlots);
   const rowCount = getHotbarRowCount(backpackCapacity);
   const safeRow = Math.min(activeHotbarRow, Math.max(0, rowCount - 1));
@@ -120,17 +138,30 @@ export function FarmHUD() {
   const equippedToolKind = getToolKindForItem(equippedSlot?.itemId);
   const equippedIsSeed = equippedSlot !== null && isSeedItem(equippedSlot.itemId);
 
+  const getToolTierEntry = (toolKind: ReturnType<typeof getToolKindForItem>) => {
+    if (!toolKind || toolKind === 'pickaxe') return null;
+    const key =
+      toolKind === 'watering_can'
+        ? 'wateringCan'
+        : toolKind === 'harvest_basket'
+          ? 'basket'
+          : toolKind;
+    const tier = toolTiers[key];
+    const spec = HAND_TOOL_SPECS[key].find((s) => s.tier === tier);
+    return { tier, spec };
+  };
+
+  const equippedToolInfo = getToolTierEntry(equippedToolKind);
+
   const activeName = equippedDef
-    ? equippedToolKind === 'watering_can' && isCopperCan
-      ? 'Copper Watering Can'
-      : equippedDef.name
+    ? equippedSlot?.customBlendName ?? equippedToolInfo?.spec?.name ?? equippedDef.name
     : 'Empty Slot';
 
   const activeSubHint = equippedDef
-    ? equippedToolKind === 'watering_can' && isCopperCan
-      ? `Waters 1×3 row · ${waterLevel}/${maxWaterLevel} water`
-      : equippedToolKind === 'watering_can'
-        ? `Waters tilled soil · ${waterLevel}/${maxWaterLevel} water`
+    ? equippedToolKind === 'watering_can'
+      ? `${equippedToolInfo?.spec?.summary ?? 'Waters tilled soil'} · ${waterLevel}/${maxWaterLevel} water`
+      : equippedToolInfo?.spec
+        ? equippedToolInfo.spec.summary
         : equippedIsSeed
           ? `${equippedSlot?.qty ?? 0} in pouch · Press Q to cycle seeds`
           : equippedDef.placeable
@@ -174,6 +205,14 @@ export function FarmHUD() {
               <span className="font-mono-num whitespace-nowrap" data-testid="hud-day-clock">
                 {formatSeasonName(season)} · Day {seasonDay} · {formatClock(timeMinutes)}
               </span>
+              {isClockPaused && (
+                <span
+                  data-testid="hud-clock-paused"
+                  className="font-mono-num text-[10px] font-black tracking-wider text-[#C4512D] uppercase"
+                >
+                  Paused
+                </span>
+              )}
             </div>
             <span
               data-testid="hud-weather"
@@ -190,7 +229,13 @@ export function FarmHUD() {
           >
             <span>{getWorldMap(activeMapId).name}</span>
             <span className="hidden text-[#8B6B4F] sm:inline">
-              {activeMapId === 'hillside_farm' ? 'East trail → Village' : 'West trail ← Farm'}
+              {activeMapId === 'hillside_farm'
+                ? 'West ← Terrace · East → Village'
+                : activeMapId === 'processing_terrace'
+                  ? 'East Bridge → Farm'
+                  : activeMapId === 'highland_town'
+                    ? 'West Trail ← Farm'
+                    : 'Step on mat ↓ to exit'}
             </span>
           </div>
 
@@ -222,7 +267,8 @@ export function FarmHUD() {
           >
             <CoffeeCupIcon className="h-4 w-4 shrink-0" />
             <span className="font-mono-num whitespace-nowrap">
-              +25% Speed · {formatBuffDuration(caffeinatedMinutesRemaining)}
+              +{Math.round((tuning.caffeinatedSpeedMult - 1) * 100)}% Speed ·{' '}
+              {formatBuffDuration(caffeinatedMinutesRemaining)}
             </span>
           </div>
         )}
@@ -361,12 +407,40 @@ export function FarmHUD() {
               </span>
             </button>
 
+            {/* Estate & Village Map Button (M) */}
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-map-btn"
+              aria-label="Open Estate and Village Map"
+              title="Estate & Village Map (M)"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                setMapModalOpen(!mapModalOpen);
+              }}
+              className="journal-btn flex min-h-[42px] min-w-[42px] cursor-pointer items-center justify-center rounded-xl text-[#2B1B17]"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                className="h-5 w-5"
+                fill="none"
+                stroke="#2B1B17"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21" />
+                <line x1="9" y1="3" x2="9" y2="18" />
+                <line x1="15" y1="6" x2="15" y2="21" />
+              </svg>
+            </button>
+
             {/* Mute Button */}
             <button
               type="button"
               tabIndex={-1}
               aria-label={muted ? 'Unmute sound' : 'Mute sound'}
-              title="Mute / Unmute (M)"
+              title="Mute / Unmute (Shift+M)"
               onClick={(e) => {
                 e.currentTarget.blur();
                 toggleMute();
@@ -504,12 +578,13 @@ export function FarmHUD() {
             const itemDef = slot ? ITEM_REGISTRY[slot.itemId] : null;
             const toolKind = getToolKindForItem(slot?.itemId);
             const isWaterCan = toolKind === 'watering_can';
+            const slotToolInfo = getToolTierEntry(toolKind);
             const isSeedSlot = slot !== null && isSeedItem(slot.itemId);
-            const isSpecialty = slot?.quality === 'specialty';
+            const isSpecialty = slot?.quality === 'specialty' || slot?.grade === 'specialty';
             const isEvenlyCured = slot?.evenlyDried === true;
             const slotTitle = itemDef
               ? `[${keyLabel}] ${
-                  isWaterCan && isCopperCan ? 'Copper Watering Can' : itemDef.name
+                  slot?.customBlendName ?? slotToolInfo?.spec?.name ?? itemDef.name
                 }${slot && !toolKind ? ` (${slot.qty}${itemDef.unit === 'kg' ? ' kg' : ''})` : ''}`
               : `[${keyLabel}] Empty Slot`;
 
@@ -541,24 +616,23 @@ export function FarmHUD() {
                   {keyLabel}
                 </span>
 
-                {/* Copper 1x3 upgrade emblem */}
-                {isWaterCan && isCopperCan && (
+                {/* Upgraded Hand Tool Tier Emblem (T2 / T3) */}
+                {slotToolInfo && slotToolInfo.tier >= 2 && (
                   <span
-                    title="Copper 1×3 Upgrade"
+                    title={slotToolInfo.spec?.name ?? `Tier ${slotToolInfo.tier}`}
                     className="font-mono-num absolute top-0.5 right-0.5 rounded bg-[#2B1B17] px-0.5 text-[7px] leading-tight font-bold text-[#F5C16C]"
                   >
-                    ×3
+                    T{slotToolInfo.tier}
                   </span>
                 )}
 
-                {/* Brass quality star for Specialty Roasts or Evenly-Cured Green Beans */}
-                {(isSpecialty || isEvenlyCured) && (
-                  <span
-                    title={isSpecialty ? 'Specialty Grade (★ +40% value)' : 'Evenly Cured (★)'}
-                    className="absolute top-0.5 right-1 text-[10px] leading-none font-extrabold text-[#B87712]"
-                  >
-                    ★
-                  </span>
+                {/* At-a-glance coffee shorthand (Process dot, Specialty ★, Freshness pip) */}
+                {slot && (
+                  <SlotShorthand
+                    slot={slot}
+                    hideStar={Boolean(slotToolInfo && slotToolInfo.tier >= 2)}
+                    hasTopLeftKeycap={true}
+                  />
                 )}
 
                 {slot && (
@@ -623,7 +697,7 @@ export function FarmHUD() {
           type="button"
           tabIndex={-1}
           aria-label="Zoom in"
-          disabled={zoom >= MAX_ZOOM - 0.01}
+          disabled={zoom >= tuning.maxZoom - 0.01}
           onClick={(e) => {
             e.currentTarget.blur();
             adjustZoom(0.2);
@@ -634,16 +708,27 @@ export function FarmHUD() {
         </button>
       </div>
 
+      {/* NON-BLOCKING FIELD INSPECT CARD */}
+      <TileInspectCard />
+
+      {/* DEV-ONLY LIVE TUNING DRAWER (F9 / ⚙ Tune) */}
+      <DevTuningDrawer />
+
       {/* MODALS */}
       {activeDryingRackId !== null && <DryingRackModal />}
+      {activeWetMillStation !== null && <WetMillModal />}
+      {activeTypedStorage !== null && <TypedStorageModal />}
+      {cuppingModalOpen && <CuppingTableModal />}
       {roasterModalOpen && <RoasterModal />}
       {marketModalOpen && <MarketStallModal />}
       {supplyModalOpen && <FarmSupplyModal />}
+      {journalModalOpen && <FieldJournalModal />}
       {activeDialogueRegularId !== null && <DialogueModal />}
       {cityModalOpen && <CityModal />}
       {backpackModalOpen && <BackpackModal />}
       {activeChestId !== null && <ChestModal />}
       {sleepModalOpen && <CabinModal />}
+      {mapModalOpen && <EstateMapModal />}
       {gamePhase === 'paused' && <PauseModal />}
     </div>
   );

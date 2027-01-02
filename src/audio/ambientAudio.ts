@@ -44,6 +44,7 @@ export class SpatialAmbientAudio {
   private chimeCooldown = 14.0;
   private lastFootstepMs = 0;
   private active = false;
+  private isInterior = false;
 
   constructor() {
     this.unsubUnlock = audioEngine.onUnlock((ctx, master) => {
@@ -52,8 +53,15 @@ export class SpatialAmbientAudio {
   }
 
   /** Precomputes water/stream sample points once per map load for zero-allocation distance queries. */
-  public configureForMap(tiles: readonly (readonly TileData[])[]): void {
+  public configureForMap(
+    tiles: readonly (readonly TileData[])[],
+    options?: {
+      isInterior?: boolean;
+      waterRefillTiles?: ReadonlyArray<{ tx: number; ty: number }>;
+    }
+  ): void {
     this.waterPoints.length = 0;
+    this.isInterior = Boolean(options?.isInterior);
     for (let ty = 0; ty < tiles.length; ty++) {
       const row = tiles[ty];
       for (let tx = 0; tx < row.length; tx++) {
@@ -63,6 +71,15 @@ export class SpatialAmbientAudio {
             wy: (ty + 0.5) * TILE_SIZE,
           });
         }
+      }
+    }
+    // Include indoor stream-fed wash basins (e.g. Wet Mill Barn) as gentle trickle sources
+    if (this.isInterior && options?.waterRefillTiles) {
+      for (const wt of options.waterRefillTiles) {
+        this.waterPoints.push({
+          wx: (wt.tx + 0.5) * TILE_SIZE,
+          wy: (wt.ty + 0.5) * TILE_SIZE,
+        });
       }
     }
     this.active = true;
@@ -148,12 +165,18 @@ export class SpatialAmbientAudio {
     }
     const distTiles = Number.isFinite(minDistSq) ? Math.sqrt(minDistSq) / TILE_SIZE : 999;
     const streamAtten = computeStreamAttenuation(distTiles, STREAM_AUDIO_MAX_TILES);
+    const streamScale = this.isInterior ? 0.055 : 0.16;
     const playScale = isPlaying ? 1 : 0.45;
-    this.targetStreamGain = Math.max(0.0001, streamAtten * 0.16 * playScale);
+    this.targetStreamGain = Math.max(0.0001, streamAtten * streamScale * playScale);
 
-    // 2. Warm highland breeze bed (stronger in Highland Village, hushed during heavy rain)
-    const breezeBase =
-      weather === 'rainy' ? 0.015 : mapId === 'highland_town' ? 0.048 : 0.024;
+    // 2. Warm highland breeze bed (silenced inside buildings, hushed during heavy rain)
+    const breezeBase = this.isInterior
+      ? 0
+      : weather === 'rainy'
+        ? 0.015
+        : mapId === 'highland_town'
+          ? 0.048
+          : 0.024;
     this.targetBreezeGain = Math.max(0.0001, breezeBase * playScale);
 
     const ctx = audioEngine.getSharedContext();
@@ -167,8 +190,14 @@ export class SpatialAmbientAudio {
         this.breezeGain.gain.setTargetAtTime(this.targetBreezeGain, ctx.currentTime, 0.35);
       }
 
-      // 3. Sparse procedural bird chirps on sunny mornings (06:00–12:00), paused in rain/dusk
-      if (isPlaying && weather === 'sunny' && timeMinutes >= 6 * 60 && timeMinutes < 12 * 60 + 30) {
+      // 3. Sparse procedural bird chirps on sunny mornings outdoors only
+      if (
+        !this.isInterior &&
+        isPlaying &&
+        weather === 'sunny' &&
+        timeMinutes >= 6 * 60 &&
+        timeMinutes < 12 * 60 + 30
+      ) {
         this.chirpCooldown -= dt;
         if (this.chirpCooldown <= 0) {
           this.chirpCooldown = 5.5 + spatialRng() * 8.5;
@@ -177,7 +206,7 @@ export class SpatialAmbientAudio {
       }
 
       // 4. Subtle distant highland village windchime resonance on non-rainy afternoons in town
-      if (isPlaying && mapId === 'highland_town' && weather !== 'rainy') {
+      if (!this.isInterior && isPlaying && mapId === 'highland_town' && weather !== 'rainy') {
         this.chimeCooldown -= dt;
         if (this.chimeCooldown <= 0) {
           this.chimeCooldown = 14 + spatialRng() * 14;
@@ -242,7 +271,7 @@ export class SpatialAmbientAudio {
    */
   public playSurfaceFootstep(surface: FootstepSurface): void {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    if (now - this.lastFootstepMs < 215) return;
+    if (now - this.lastFootstepMs < 120) return;
     this.lastFootstepMs = now;
 
     if (!audioEngine.isAudioActive()) return;

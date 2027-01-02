@@ -251,7 +251,8 @@ export class FarmerRig {
     toolAnimType: 'none' | 'water' | 'hoe' | 'harvest',
     toolAnimActive: boolean,
     charStepTime = 0,
-    steppedWalkPhase?: number
+    steppedWalkPhase?: number,
+    toolAnimProgress = 0.5
   ): void {
     const facing: FacingDir = loco.facing;
     const isSide = facing === 'left' || facing === 'right';
@@ -272,7 +273,7 @@ export class FarmerRig {
     this.shadowCast.position.set(x + SHADOW_CAST_OX, y - 1 + SHADOW_CAST_OY);
     this.shadowCast.scale.set(SHADOW_CAST_SX * shrinkX, SHADOW_CAST_SY * shrinkY);
 
-    // Brief tool pose swap for hoe/water action feedback
+    // Grounded tool pose with 3-phase wind-up (0..0.28), strike (0.28..0.60), follow-through (0.60..1)
     if (toolAnimActive && (toolAnimType === 'water' || toolAnimType === 'hoe')) {
       this.footBack.visible = false;
       this.footFront.visible = false;
@@ -280,9 +281,40 @@ export class FarmerRig {
       this.actionSprite.visible = true;
       this.actionSprite.texture =
         toolAnimType === 'water' ? this.registry.farmer_water : this.registry.farmer_hoe;
+
+      const p = Math.max(0, Math.min(1, toolAnimProgress));
+      const facingSign = isSide ? dirFlip : actionFlipX;
+      let swingRot = 0;
+      let swingSx = 1;
+      let swingSy = 1;
+
+      if (p < 0.28) {
+        // Anticipation wind-up
+        const t = p / 0.28;
+        const ease = Math.sin(t * Math.PI * 0.5);
+        swingRot = -0.13 * ease * facingSign;
+        swingSx = 1 - 0.05 * ease;
+        swingSy = 1 + 0.06 * ease;
+      } else if (p < 0.6) {
+        // Grounded strike down-swing
+        const t = (p - 0.28) / 0.32;
+        const ease = Math.sin(t * Math.PI * 0.5);
+        swingRot = (-0.13 + 0.24 * ease) * facingSign;
+        swingSx = 0.95 + 0.14 * ease;
+        swingSy = 1.06 - 0.14 * ease;
+      } else {
+        // Smooth follow-through settle
+        const t = (p - 0.6) / 0.4;
+        const ease = 1 - (1 - t) * (1 - t);
+        swingRot = 0.11 * (1 - ease) * facingSign;
+        swingSx = 1.09 - 0.09 * ease;
+        swingSy = 0.92 + 0.08 * ease;
+      }
+
+      this.actionSprite.rotation = swingRot;
       this.actionSprite.scale.set(
-        extSquashX * (isSide ? dirFlip : actionFlipX) * WORLD_SPRITE_SCALE,
-        extSquashY * WORLD_SPRITE_SCALE
+        extSquashX * swingSx * facingSign * WORLD_SPRITE_SCALE,
+        extSquashY * swingSy * WORLD_SPRITE_SCALE
       );
       return;
     }
@@ -291,6 +323,7 @@ export class FarmerRig {
     this.footFront.visible = true;
     this.bodyGroup.visible = true;
     this.actionSprite.visible = false;
+    this.actionSprite.rotation = 0;
 
     this.applyFacingTextures(view);
 

@@ -1,15 +1,23 @@
 import React, { useEffect, useState } from 'react';
-import { getCherryItemId } from '../data/items';
+import {
+  getCherryItemId,
+  getFermentedItemId,
+  getPulpedItemId,
+  getWashedItemId,
+} from '../data/items';
 import { getDryingDurationDays } from '../engine/simulation';
 import {
   DRYING_RACK_CAPACITY,
+  DryingInputKind,
   LARGE_DRYING_RACK_CAPACITY,
   RAKE_ENERGY_COST,
   REPUTATION_TIER_2_MIN,
   VARIETAL_CONFIG,
   VarietalId,
+  formatProcessingMethod,
 } from '../engine/worldConfig';
-import { useGameStore } from '../state/gameStore';
+import { getGlobalItemBreakdown } from '../sim/globalStorage';
+import { canDismissActiveModal, useGameStore } from '../state/gameStore';
 import { ItemIcon } from './ItemIcons';
 import { WeatherIcon } from './ToolIcons';
 
@@ -147,6 +155,11 @@ export function DryingRackModal() {
   const mainRack = useGameStore((s) => s.dryingRack);
   const extraRacks = useGameStore((s) => s.extraDryingRacks);
   const inventory = useGameStore((s) => s.inventory);
+  const backpackSlots = useGameStore((s) => s.backpackSlots);
+  const chests = useGameStore((s) => s.chests);
+  const storageContainers = useGameStore((s) => s.storageContainers);
+  const machineTiers = useGameStore((s) => s.machineTiers);
+  const toolTiers = useGameStore((s) => s.toolTiers);
   const weather = useGameStore((s) => s.weather);
   const season = useGameStore((s) => s.season);
   const energy = useGameStore((s) => s.energy);
@@ -165,10 +178,27 @@ export function DryingRackModal() {
     ? LARGE_DRYING_RACK_CAPACITY
     : DRYING_RACK_CAPACITY;
 
-  const cherryStock: Record<VarietalId, number> = {
-    arabica: inventory.cherriesKg,
-    bourbon: inventory.bourbonCherriesKg,
-    geisha: inventory.geishaCherriesKg,
+  const [inputKind, setInputKind] = useState<DryingInputKind>('cherries');
+
+  const itemGetterForInput = (v: VarietalId) =>
+    inputKind === 'pulped'
+      ? getPulpedItemId(v)
+      : inputKind === 'washed'
+        ? getWashedItemId(v)
+        : inputKind === 'fermented'
+          ? getFermentedItemId(v)
+          : getCherryItemId(v);
+
+  const pools = { backpackSlots, chests, storageContainers };
+  const breakdownByVarietal = {
+    arabica: getGlobalItemBreakdown(pools, itemGetterForInput('arabica')),
+    bourbon: getGlobalItemBreakdown(pools, itemGetterForInput('bourbon')),
+    geisha: getGlobalItemBreakdown(pools, itemGetterForInput('geisha')),
+  };
+  const stockByVarietal: Record<VarietalId, number> = {
+    arabica: breakdownByVarietal.arabica.total,
+    bourbon: breakdownByVarietal.bourbon.total,
+    geisha: breakdownByVarietal.geisha.total,
   };
 
   const [selectedVarietal, setSelectedVarietal] = useState<VarietalId>(() => {
@@ -177,39 +207,45 @@ export function DryingRackModal() {
     return 'arabica';
   });
 
-  const availableForSelected = cherryStock[selectedVarietal];
+  const hasStoredForSelected = breakdownByVarietal[selectedVarietal]?.storage > 0;
+  const availableForSelected = stockByVarietal[selectedVarietal];
   const maxLoadable = Math.min(capacity, availableForSelected);
   const [selectedBatch, setSelectedBatch] = useState<number>(() => Math.max(1, maxLoadable));
 
-  // Keep selectedBatch clamped when switching varietal or stock changes
+  // Keep selectedBatch clamped when switching varietal, inputKind, or stock changes
   useEffect(() => {
     setSelectedBatch(maxLoadable > 0 ? maxLoadable : 0);
-  }, [selectedVarietal, maxLoadable]);
+  }, [selectedVarietal, inputKind, maxLoadable]);
 
   if (!activeDryingRackId || !rack) return null;
 
-  const isSheltered = inventory.upgrades.coveredDryingShed;
+  const isSheltered = inventory.upgrades.coveredDryingShed || machineTiers.dryingBed >= 2;
   const rainPaused = weather === 'rainy' && !isSheltered;
   const expectedDays = getDryingDurationDays(season, weather);
   const isSummerFast = season === 'summer' && weather === 'sunny';
+  const rakeBonusPct = toolTiers.rake >= 2 ? 12 : 8;
 
   const isReadyToCollect = rack.status === 'ready';
   const weatherStatus = isReadyToCollect
     ? { label: 'Ready to Collect', classes: 'bg-[#D6E8C8] text-[#1C5D49]' }
     : rainPaused
       ? { label: 'Paused · Rainy', classes: 'bg-[#C7DFEE] text-[#1D4E72]' }
-      : isSheltered && weather === 'rainy'
-        ? { label: 'Sheltered · Rain-Proof', classes: 'bg-[#D6E8C8] text-[#1C5D49]' }
-        : isSummerFast
-          ? { label: 'Summer Sun · 1-Day Cure!', classes: 'bg-[#F8DC88] text-[#2B1B17]' }
-          : { label: 'Sun-Drying Active', classes: 'bg-[#EBF5E5] text-[#1C5D49]' };
+      : machineTiers.dryingBed >= 3
+        ? { label: 'T3 Solar Tunnel · -25% Cure', classes: 'bg-[#F8DC88] text-[#2B1B17]' }
+        : isSheltered && weather === 'rainy'
+          ? { label: 'Sheltered · Rain-Proof', classes: 'bg-[#D6E8C8] text-[#1C5D49]' }
+          : isSummerFast
+            ? { label: 'Summer Sun · 1-Day Cure!', classes: 'bg-[#F8DC88] text-[#2B1B17]' }
+            : { label: 'Sun-Drying Active', classes: 'bg-[#EBF5E5] text-[#1C5D49]' };
 
   const rackTitle = isMain
-    ? isSheltered
-      ? 'Covered Drying Shed'
-      : inventory.upgrades.largeDryingRack
-        ? 'Twin Drying Rack'
-        : 'Cherry Drying Rack'
+    ? machineTiers.dryingBed >= 3
+      ? 'Parabolic Solar Dryer'
+      : isSheltered
+        ? 'Covered Drying Shed'
+        : inventory.upgrades.largeDryingRack
+          ? 'Twin Drying Rack'
+          : 'Cherry Drying Rack'
     : 'Extra Drying Rack';
 
   const batchOptions = Array.from(
@@ -225,15 +261,24 @@ export function DryingRackModal() {
 
   const activeVarSpec = VARIETAL_CONFIG[rack.varietal];
 
+  const stopProp = (e: React.SyntheticEvent) => {
+    e.stopPropagation();
+  };
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="drying-rack-modal-title"
       data-testid="drying-rack-modal"
+      onPointerDown={stopProp}
+      onTouchStart={stopProp}
       className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-[#2B1B17]/55 p-3 sm:p-4"
       onClick={(e) => {
-        if (e.target === e.currentTarget) {
+        if (
+          e.target === e.currentTarget &&
+          canDismissActiveModal(useGameStore.getState().modalOpenedAtMs)
+        ) {
           setActiveDryingRackId(null);
         }
       }}
@@ -275,22 +320,53 @@ export function DryingRackModal() {
             aria-label="Close Drying Rack"
             data-testid="drying-close-btn"
             onClick={() => setActiveDryingRackId(null)}
-            className="journal-btn flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-base font-extrabold"
+            className="journal-btn flex min-h-[42px] min-w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-xl text-base font-extrabold"
           >
             ✕
           </button>
         </div>
 
-        {/* STATE A: EMPTY — Choose Varietal & Batch */}
+        {/* STATE A: EMPTY — Choose Process Input, Varietal & Batch */}
         {rack.status === 'empty' && (
           <div className="mt-4 space-y-4" data-testid="drying-state-empty">
             <div>
+              <div className="mb-1.5 text-xs font-extrabold tracking-wide text-[#5B4136] uppercase">
+                1. Process Batch Type
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                {(
+                  [
+                    { id: 'cherries', label: 'Natural', sub: 'Whole Cherries' },
+                    { id: 'pulped', label: 'Honey', sub: 'Pulped · Faster' },
+                    { id: 'washed', label: 'Washed', sub: 'Clean · Crisp' },
+                    { id: 'fermented', label: 'Anaerobic', sub: 'Exotic Lot' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`drying-input-${opt.id}`}
+                    onClick={() => setInputKind(opt.id)}
+                    className={`min-h-[42px] cursor-pointer rounded-xl border-2 px-2 py-1.5 text-center transition-colors ${
+                      inputKind === opt.id
+                        ? 'border-[#C4512D] bg-[#C4512D] text-[#FFF9ED]'
+                        : 'border-[#2B1B17] bg-[#F5E8CE] text-[#2B1B17] hover:bg-[#FFF8EB]'
+                    }`}
+                  >
+                    <div className="text-xs font-extrabold">{opt.label}</div>
+                    <div className="text-[10px] font-bold opacity-85">{opt.sub}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
               <div className="mb-2 text-xs font-extrabold tracking-wide text-[#5B4136] uppercase">
-                1. Choose Harvested Cherries
+                2. Choose Varietal Stock
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 {VARIETAL_CARDS.map((card) => {
-                  const have = cherryStock[card.id];
+                  const have = stockByVarietal[card.id];
                   const selected = selectedVarietal === card.id;
                   const lockedGeisha =
                     card.id === 'geisha' && have === 0 && reputation < REPUTATION_TIER_2_MIN;
@@ -306,7 +382,7 @@ export function DryingRackModal() {
                           : `border-[#2B1B17] ${card.accentBg} hover:bg-[#FFF8EB]`
                       } ${have === 0 ? 'opacity-70' : ''}`}
                     >
-                      <ItemIcon itemId={getCherryItemId(card.id)} className="h-9 w-9" />
+                      <ItemIcon itemId={itemGetterForInput(card.id)} className="h-9 w-9" />
                       <span className="mt-1 text-xs font-extrabold text-[#2B1B17]">
                         {VARIETAL_CONFIG[card.id].shortName}
                       </span>
@@ -333,7 +409,7 @@ export function DryingRackModal() {
             <div className="rounded-xl border-2 border-[#2B1B17] bg-[#F5E8CE] p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-extrabold tracking-wide text-[#5B4136] uppercase">
-                  2. Batch Size
+                  3. Batch Size
                 </span>
                 {batchOptions.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -355,14 +431,19 @@ export function DryingRackModal() {
                   </div>
                 ) : (
                   <span className="text-xs font-bold text-[#8B3A22]">
-                    No {VARIETAL_CONFIG[selectedVarietal].shortName} cherries in Backpack
+                    No {VARIETAL_CONFIG[selectedVarietal].shortName} stock for this process in Pack or Storage
                   </span>
                 )}
               </div>
+              {hasStoredForSelected && (
+                <p className="mt-1 text-[11px] font-extrabold text-[#255C46]">
+                  Pulling from Pack + Farm Storage ({breakdownByVarietal[selectedVarietal].backpack} Pack + {breakdownByVarietal[selectedVarietal].storage} Storage)
+                </p>
+              )}
               <p className="mt-2 text-[11px] font-bold text-[#5B4136]">
-                Tip: After loading, rake your drying cherries once a day to earn{' '}
-                <strong className="text-[#8E650C]">★ Evenly-Cured</strong> beans (+8% Roaster
-                Sweet-Spot)!
+                Tip: Rake drying beds daily ({toolTiers.rake >= 2 ? 'T2 Brass Aerator' : 'T1 Wooden'}{' '}
+                Rake) for <strong className="text-[#8E650C]">★ Evenly-Cured</strong> beans (+
+                {rakeBonusPct}% Roaster Sweet-Spot{toolTiers.rake >= 2 ? ' & faster cure' : ''})!
               </p>
             </div>
 
@@ -378,12 +459,12 @@ export function DryingRackModal() {
                 type="button"
                 disabled={selectedBatch <= 0 || availableForSelected <= 0}
                 data-testid="drying-load-btn"
-                onClick={() => loadDryingRack(rackId, selectedVarietal, selectedBatch)}
+                onClick={() => loadDryingRack(rackId, selectedVarietal, selectedBatch, inputKind)}
                 className="terracotta-btn cursor-pointer rounded-xl px-5 py-2.5 text-sm font-extrabold whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45"
               >
                 {selectedBatch > 0
                   ? `Load ${selectedBatch} kg ${VARIETAL_CONFIG[selectedVarietal].shortName}`
-                  : 'Need Cherries'}
+                  : 'Need Stock'}
               </button>
             </div>
           </div>
@@ -489,7 +570,10 @@ export function DryingRackModal() {
 
               <div className="mt-2 text-center">
                 <div className="font-display text-lg font-extrabold text-[#1C5D49]">
-                  +{rack.batchKg} kg {activeVarSpec.name} Green Beans Ready!
+                  +{rack.batchKg} kg {activeVarSpec.name}{' '}
+                  {rack.processMethod && rack.processMethod !== 'natural'
+                    ? `${formatProcessingMethod(rack.processMethod)} Dried Parchment Ready!`
+                    : 'Green Beans Ready!'}
                 </div>
                 {rack.evenlyDried ? (
                   <div
@@ -497,11 +581,13 @@ export function DryingRackModal() {
                     className="mt-1.5 inline-flex items-center gap-1 rounded-lg border-2 border-[#2B1B17] bg-[#E8B931] px-3 py-1 text-xs font-extrabold text-[#2B1B17]"
                   >
                     <span>★ Evenly Cured</span>
-                    <span>· +8% Roaster Sweet-Spot</span>
+                    <span>· +{rakeBonusPct}% Roaster Sweet-Spot</span>
                   </div>
                 ) : (
                   <p className="mt-1 text-xs font-bold text-[#4B5A3C]">
-                    Sun-cured parchment beans ready for the Drum Roaster.
+                    {rack.processMethod && rack.processMethod !== 'natural'
+                      ? 'Take Dried Parchment to the Wet Mill Huller to strip into Green Beans.'
+                      : 'Sun-cured green beans ready for the Drum Roaster.'}
                   </p>
                 )}
               </div>
@@ -521,7 +607,9 @@ export function DryingRackModal() {
                 onClick={() => collectDryingRack(rackId)}
                 className="terracotta-btn cursor-pointer rounded-xl px-5 py-2.5 text-sm font-extrabold whitespace-nowrap"
               >
-                Collect {rack.batchKg} kg Green Beans
+                {rack.processMethod && rack.processMethod !== 'natural'
+                  ? `Collect ${rack.batchKg} kg Parchment`
+                  : `Collect ${rack.batchKg} kg Green Beans`}
               </button>
             </div>
           </div>
